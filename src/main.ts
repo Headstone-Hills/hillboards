@@ -11,6 +11,7 @@ import { deleteRoom, getRoom, isEmptyProject, listRooms, roomName, saveRoom, uni
 import { CEILING, FLOOR, OBJECT, WALL0, segmentRoom } from './segment.ts';
 import { footprint, medianColour } from './scanpatch.ts';
 import { pickFile, readDataUrl } from './pickfile.ts';
+import { turnAbout } from './turn.ts';
 import { MIN_TILT, aimAngles, aimPoint } from './lightaim.ts';
 import { bindPointer, watchLayout } from './touch.ts';
 import { guessScanScale, rescaleToLength, scanFormatOf } from './scan.ts';
@@ -648,6 +649,11 @@ canvas.addEventListener('drop', (e) => {
   if (raw) placeFigure(type, castSnap(raw));
 });
 
+/** Turn a person on the spot: about the middle of their body, not the point under their hips. */
+function turnFigure(id: string, rot: number) {
+  const f = store.getState().project.figures.find((x) => x.id === id), view = figViews.get(id);
+  if (f) updateFigure(id, { rot, pos: view ? turnAbout(f.pos, view.middle(), f.rot, rot) : f.pos });
+}
 function updateFigure(id: string, patch: Partial<Figure>) {
   store.getState().commit((pr) => ({ ...pr, figures: pr.figures.map((f) => (f.id === id ? { ...f, ...patch } : f)) }));
   store.getState().select({ type: 'figure', id });
@@ -1337,11 +1343,25 @@ function renderInspector() {
     f.inp.addEventListener('change', () => { const n = Number(f.inp.value); if (n > 0) onChange(fromFt(n)); });
     inspector.append(f.lab);
   };
-  const posField = (label: string, v: number, onChange: (n: number) => void) => {
-    const f = numField(label, ftValue(v), 0.25, -1000);
-    f.inp.title = 'Moves the whole model; rotation and pose are unchanged';
-    f.inp.addEventListener('change', () => { const n = Number(f.inp.value); if (Number.isFinite(n)) onChange(fromFt(n)); });
-    inspector.append(f.lab);
+  /** A position: a slider for placing by eye (the model follows as you drag) and a box for exact feet. */
+  const posField = (axis: 'x' | 'y' | 'z', v: number, onChange: (n: number) => void) => {
+    const lab = el('label', `${axis.toUpperCase()} ft `, { className: 'pos-row', title: 'Moves the whole model; rotation and pose are unchanged' });
+    // the slider spans the set with some room around it, and always includes where the model is now
+    const bounds = sceneBounds(), mid = axis === 'x' ? bounds.cx : bounds.cz, reach = bounds.r + 1.5;
+    const lo = axis === 'y' ? 0 : Math.min(v, mid - reach), hi = axis === 'y' ? Math.max(v, s.project.wallHeight + 0.6) : Math.max(v, mid + reach);
+    const r = el('input', '', { type: 'range', min: String(Math.floor(ftValue(lo))), max: String(Math.ceil(ftValue(hi))), step: '0.05', ariaLabel: `${axis.toUpperCase()} position` });
+    const box = el('input', '', { type: 'number', step: '0.25' });
+    r.value = box.value = String(Math.round(ftValue(v) * 100) / 100);
+    r.addEventListener('input', () => {
+      box.value = r.value;
+      const obj = sel.type === 'figure' ? figViews.get(sel.id) : propGroup.children.find((c) => c.userData.pick?.id === sel.id);
+      if (obj) obj.position[axis] = fromFt(Number(r.value));
+      updateHighlight();
+    });
+    r.addEventListener('change', () => onChange(fromFt(Number(r.value))));
+    box.addEventListener('change', () => { const n = Number(box.value); if (Number.isFinite(n)) onChange(fromFt(n)); });
+    lab.append(r, box);
+    inspector.append(lab);
   };
   const edit = (fn: (pr: Project) => Project) => { const keep = store.getState().selection; store.getState().commit(fn); store.getState().select(keep); };
   if (sel.type === 'wall') {
@@ -1377,13 +1397,22 @@ function renderInspector() {
     });
     inspector.append(who);
     // Whole-body position only: the pose and facing are left alone.
-    posField('X ft', f.pos[0], (n) => updateFigure(f.id, { pos: [n, f.pos[1]] }));
-    posField('Y ft', f.y ?? 0, (n) => updateFigure(f.id, { y: Math.max(0, n) }));
-    posField('Z ft', f.pos[1], (n) => updateFigure(f.id, { pos: [f.pos[0], n] }));
+    posField('x', f.pos[0], (n) => updateFigure(f.id, { pos: [n, f.pos[1]] }));
+    posField('y', f.y ?? 0, (n) => updateFigure(f.id, { y: Math.max(0, n) }));
+    posField('z', f.pos[1], (n) => updateFigure(f.id, { pos: [f.pos[0], n] }));
     const [hMin, hMax] = HEIGHT_RANGE[f.type];
     slider('Height', f.height, hMin, hMax, 0.01, (n) => fmtFt(n), (n) => updateFigure(f.id, { height: n }));
     slider('Build', f.build, 0.8, 1.4, 0.02, (n) => `${Math.round(n * 100)}%`, (n) => updateFigure(f.id, { build: n }));
-    slider('Facing', ((f.rot * 180) / Math.PI + 360) % 360, 0, 360, 5, (n) => `${Math.round(n)}°`, (n) => updateFigure(f.id, { rot: (n * Math.PI) / 180 }));
+    slider('Facing', ((f.rot * 180) / Math.PI + 360) % 360, 0, 360, 5, (n) => `${Math.round(n)}°`, (n) => turnFigure(f.id, (n * Math.PI) / 180));
+    // follow the slider as it is dragged
+    inspector.lastElementChild!.querySelector('input')!.addEventListener('input', (e) => {
+      const view = figViews.get(f.id); if (!view) return;
+      const rot = (Number((e.target as HTMLInputElement).value) * Math.PI) / 180;
+      const pos = turnAbout(f.pos, view.middle(), f.rot, rot);
+      view.rotation.y = rot;
+      view.position.set(pos[0], f.y ?? 0, pos[1]);
+      updateHighlight();
+    });
     const sel2 = el('select');
     const customs = s.project.customPoses;
     sel2.append(el('option', f.preset ? `Pose: ${f.preset}` : 'Pose…', { value: '' }));
@@ -1451,9 +1480,9 @@ function renderInspector() {
     const model = modelOf(p.kind);
     inspector.append(el('span', `${entry ? entry.label : model?.name ?? 'Imported model'}`));
     const patchProp = (patch: Partial<typeof p>) => edit((pr) => ({ ...pr, props: pr.props.map((x) => (x.id === p.id ? { ...x, ...patch } : x)) }));
-    posField('X ft', p.pos[0], (n) => patchProp({ pos: [n, p.pos[1]] }));
-    posField('Y ft', p.y ?? 0, (n) => patchProp({ y: Math.max(0, n) }));
-    posField('Z ft', p.pos[1], (n) => patchProp({ pos: [p.pos[0], n] }));
+    posField('x', p.pos[0], (n) => patchProp({ pos: [n, p.pos[1]] }));
+    posField('y', p.y ?? 0, (n) => patchProp({ y: Math.max(0, n) }));
+    posField('z', p.pos[1], (n) => patchProp({ pos: [p.pos[0], n] }));
     const nat = naturalOf(p.kind);
     if (nat) {
       const sz = p.size ?? nat;
@@ -1518,7 +1547,7 @@ window.addEventListener('keydown', (e) => {
     const s = store.getState();
     if (s.mode === 'cast' && s.selection?.type === 'figure') {
       const f = s.project.figures.find((x) => x.id === s.selection!.id);
-      if (f) updateFigure(f.id, { rot: f.rot + Math.PI / 12 });
+      if (f) turnFigure(f.id, f.rot + Math.PI / 12);
     } else if (s.tool === 'prop') { ghostRot += Math.PI / 12; updateTool(); }
     else if (s.selection?.type === 'prop') {
       const id = s.selection.id;

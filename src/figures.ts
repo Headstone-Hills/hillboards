@@ -217,6 +217,19 @@ export class FigureView extends THREE.Group {
     this.dropToFloor();
   }
 
+  /** Middle of the posed body as seen from above, as an offset from the figure's position before turning, metres. */
+  middle(): [number, number] {
+    this.updateMatrixWorld(true);
+    const box = new THREE.Box3(), v = new THREE.Vector3(), toLocal = this.matrixWorld.clone().invert();
+    for (const m of this.meshes) {
+      m.skeleton.update();
+      for (let i = 0; i < m.geometry.attributes.position.count; i++) box.expandByPoint(m.getVertexPosition(i, v).applyMatrix4(m.matrixWorld).applyMatrix4(toLocal));
+    }
+    if (box.isEmpty()) return [0, 0];
+    const c = box.getCenter(v);
+    return [c.x * this.scale.x, c.z * this.scale.z];
+  }
+
   /** Lowest point of the posed figure rests on its floor. */
   dropToFloor() {
     this.body.position.y = 0;
