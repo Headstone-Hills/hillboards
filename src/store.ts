@@ -100,6 +100,8 @@ export interface RoomScan {
   lit?: boolean;
   /** Split the scan into room shell (walls, floor, ceiling) and objects. Default on; off treats it all as one solid. */
   separate?: boolean;
+  /** Leave out furniture and clutter, keeping walls, floor and ceiling. Needs walls to have been detected. */
+  hideObjects?: boolean;
 }
 
 export type LightKind = 'point' | 'spot' | 'directional';

@@ -1573,7 +1573,8 @@ function applyScanView(mode: 'solid' | 'edit' | 'top' | 'iso', camPos?: THREE.Ve
   const tilt = (controls.getPolarAngle() * 180) / Math.PI;
   for (const p of scanParts) {
     const m = p.mesh;
-    m.scale.y = 1; m.visible = true;
+    m.scale.y = 1;
+    m.visible = p.shell || !(sc?.hideObjects && scanInfo.walls > 0); // objects can be left out, everywhere
     let fade = false;
     if (!p.shell || mode === 'solid') { setScanCut(m, false); continue; }
     if (p.kind === 'ceiling') { m.visible = mode !== 'edit' || !camPos || camPos.y - scanGroup.position.y <= ceilY * s; continue; }
@@ -1700,7 +1701,13 @@ function syncScanPanel() {
   num('Shift z (ft)', ftValue(sc.offset[2]), 0.25, (n) => patch({ offset: [sc.offset[0], sc.offset[1], fromFt(n)] }), undefined, true);
   num('Hide above (ft, 0 = off)', ftValue(sc.clipY ?? 0), 0.25, (n) => patch({ clipY: Math.max(0, fromFt(n)) }), 0);
   num('Floor height (ft)', ftValue(sc.offset[1]), 0.05, (n) => patch({ offset: [sc.offset[0], fromFt(n), sc.offset[2]] }), undefined, true);
-  scanPanel.append(el('small', scanInfo.walls || scanInfo.floor ? `Found ${scanInfo.walls} wall${scanInfo.walls === 1 ? '' : 's'}${scanInfo.floor ? ', floor' : ''}${scanInfo.ceiling ? ', ceiling' : ''}. Furniture and clutter stay solid.` : 'No walls detected: treated as one solid object.'));
+  scanPanel.append(el('small', scanInfo.walls || scanInfo.floor ? `Found ${scanInfo.walls} wall${scanInfo.walls === 1 ? '' : 's'}${scanInfo.floor ? ', floor' : ''}${scanInfo.ceiling ? ', ceiling' : ''}. ${sc.hideObjects ? ' Objects are removed.' : ' Furniture and clutter stay solid.'}` : 'No walls detected: treated as one solid object.'));
+  if (scanInfo.walls > 0) {
+    const strip = el('button', sc.hideObjects ? 'Put objects back' : 'Remove objects, keep walls');
+    strip.title = 'Hides furniture and clutter in every view and in shots. The scan itself is not changed.';
+    strip.onclick = () => patch({ hideObjects: !sc.hideObjects });
+    scanPanel.append(strip);
+  } else scanPanel.append(el('small', 'Removing objects needs walls to be detected in the scan.'));
   const op = el('label', sc.separate === false ? 'Opacity ' : 'Wall opacity ');
   const r = el('input', '', { type: 'range', min: '0.1', max: '1', step: '0.05', value: String(sc.opacity) });
   r.addEventListener('change', () => patch({ opacity: Number(r.value) }));
