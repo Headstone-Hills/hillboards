@@ -9,6 +9,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { deleteRoom, getRoom, isEmptyProject, listRooms, roomName, saveRoom, uniqueName, type SavedRoom } from './library.ts';
 import { CEILING, FLOOR, OBJECT, WALL0, segmentRoom } from './segment.ts';
+import { footprint, medianColour } from './scanpatch.ts';
 import { guessScanScale, rescaleToLength, scanFormatOf } from './scan.ts';
 import { USDLoader } from 'three/examples/jsm/loaders/USDLoader.js';
 import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
@@ -1465,7 +1466,7 @@ renderer.localClippingEnabled = true;
 
 type ScanMat = THREE.Material | THREE.Material[];
 interface ScanSrc { geo: THREE.BufferGeometry; lit: ScanMat; flat: ScanMat }
-interface ScanPart { mesh: THREE.Mesh; kind: 'object' | 'floor' | 'ceiling' | 'wall'; shell: boolean; lit: ScanMat; flat: ScanMat; outward?: THREE.Vector3; center?: THREE.Vector3 }
+interface ScanPart { mesh: THREE.Mesh; kind: 'object' | 'floor' | 'ceiling' | 'wall'; shell: boolean; lit: ScanMat; flat: ScanMat; outward?: THREE.Vector3; center?: THREE.Vector3; /** a plain fill-in, shown only when objects are removed */ patch?: boolean }
 let scanSrc: ScanSrc[] = [];
 let scanParts: ScanPart[] = [];
 let scanPartsKey = '';
@@ -1491,6 +1492,59 @@ async function parseScan(sc: RoomScan): Promise<THREE.Object3D> {
 const triCountOf = (g: THREE.BufferGeometry) => (g.index ? g.index.count : g.attributes.position.count) / 3;
 const cloneMat = (m: ScanMat): ScanMat => (Array.isArray(m) ? m.map((x) => x.clone()) : m.clone());
 
+/** The typical colour of the scan's texture at some of its vertices. */
+function scanColour(src: ScanSrc, ids: number[]): THREE.Color {
+  const flat = (Array.isArray(src.flat) ? src.flat[0] : src.flat) as THREE.MeshBasicMaterial;
+  const uv = src.geo.attributes.uv, img = flat.map?.image as (CanvasImageSource & { width: number; height: number }) | undefined;
+  if (!uv || !img || !ids.length) return flat.color.clone().multiplyScalar(0.7);
+  const c = document.createElement('canvas');
+  c.width = c.height = 256;
+  const x = c.getContext('2d', { willReadFrequently: true })!;
+  x.drawImage(img, 0, 0, 256, 256);
+  const px = x.getImageData(0, 0, 256, 256).data;
+  const wrap = (v: number) => Math.min(255, Math.floor((v - Math.floor(v)) * 256));
+  const samples: number[][] = [];
+  for (let k = 0; k < ids.length; k += Math.max(1, Math.floor(ids.length / 1500))) {
+    const v = uv.getY(ids[k]);
+    const at = (wrap(flat.map!.flipY ? 1 - v : v) * 256 + wrap(uv.getX(ids[k]))) * 4;
+    samples.push([px[at], px[at + 1], px[at + 2]]);
+  }
+  const [r, g, b] = medianColour(samples);
+  return new THREE.Color().setRGB(r / 255, g / 255, b / 255, THREE.SRGBColorSpace);
+}
+
+/** Plain floor, walls and ceiling just behind the scanned ones, so gaps show a surface instead of nothing. */
+function addPatches(src: ScanSrc, seg: ReturnType<typeof segmentRoom>, scale: number, floorIds: number[], wallIds: number[], ceilingIds: number[]) {
+  if (!seg.walls.length || seg.floorY === null) return;
+  const floorY = seg.floorY, topY = seg.ceilingY ?? floorY + 2.5;
+  const fp = footprint(seg.walls);
+  const add = (geo: THREE.BufferGeometry, colour: THREE.Color, kind: ScanPart['kind'], extra: Partial<ScanPart> = {}) => {
+    geo.scale(1 / scale, 1 / scale, 1 / scale);
+    geo.computeVertexNormals();
+    geo.computeBoundingSphere();
+    const flat = new THREE.MeshBasicMaterial({ color: colour, side: THREE.DoubleSide });
+    const lit = new THREE.MeshStandardMaterial({ color: colour, side: THREE.DoubleSide, roughness: 0.9 });
+    const mesh = new THREE.Mesh(geo, flat);
+    mesh.receiveShadow = true;
+    scanGroup.add(mesh);
+    scanParts.push({ mesh, kind, shell: true, lit, flat, patch: true, ...extra });
+  };
+  const shape = new THREE.Shape(fp.floor.map(([x, z]) => new THREE.Vector2(x, z)));
+  const slab = (y: number) => new THREE.ShapeGeometry(shape).rotateX(Math.PI / 2).translate(0, y, 0);
+  add(slab(floorY - 0.05), scanColour(src, floorIds), 'floor');
+  if (seg.ceilingY !== null) add(slab(seg.ceilingY + 0.05), scanColour(src, ceilingIds), 'ceiling');
+  const wallColour = scanColour(src, wallIds);
+  seg.walls.forEach((w, i) => {
+    const [a, b] = fp.walls[i];
+    const ox = w.outward[0] * 0.07, oz = w.outward[1] * 0.07;
+    const g = new THREE.BufferGeometry();
+    const at = (p: [number, number], y: number) => [p[0] + ox, y, p[1] + oz];
+    g.setAttribute('position', new THREE.Float32BufferAttribute([...at(a, floorY), ...at(b, floorY), ...at(b, topY), ...at(a, floorY), ...at(b, topY), ...at(a, topY)], 3));
+    // a slightly different shade per wall, so corners can be seen in the unlit view
+    add(g, wallColour.clone().multiplyScalar(1 - (i % 2) * 0.1), 'wall', { outward: new THREE.Vector3(w.outward[0], 0, w.outward[1]), center: new THREE.Vector3(w.center[0] / scale, w.center[1] / scale, w.center[2] / scale) });
+  });
+}
+
 /** Make the meshes from the baked source: segment the dominant mesh into shell parts and objects. */
 function buildScanParts(scale: number, separate: boolean) {
   for (const p of scanParts) if (p.mesh.geometry !== p.mesh.userData.srcGeo) p.mesh.geometry.dispose();
@@ -1512,6 +1566,8 @@ function buildScanParts(scale: number, separate: boolean) {
   };
   scanSrc.forEach((src, si) => {
     if (si !== soup) { add(src, src.geo, 'object'); scanInfo.objectTris += counts[si]; return; }
+    let floorIds: number[] = [], ceilingIds: number[] = [];
+    const wallIds: number[] = [];
     const geo = src.geo, idx = geo.index?.array ?? null;
     const seg = segmentRoom(geo.attributes.position.array, idx, scale);
     scanInfo.ceilingM = seg.ceilingY;
@@ -1530,13 +1586,15 @@ function buildScanParts(scale: number, separate: boolean) {
       g.computeBoundingSphere();
       if (label === OBJECT) { add(src, g, 'object'); scanInfo.objectTris += ids.length / 3; continue; }
       scanInfo.shellTris += ids.length / 3;
-      if (label === FLOOR) add(src, g, 'floor');
-      else if (label === CEILING) add(src, g, 'ceiling');
+      if (label === FLOOR) { floorIds = ids; add(src, g, 'floor'); }
+      else if (label === CEILING) { ceilingIds = ids; add(src, g, 'ceiling'); }
       else {
+        wallIds.push(...ids.filter((_, i) => i % 9 === 0));
         const w = seg.walls[label - WALL0];
         add(src, g, 'wall', { outward: new THREE.Vector3(w.outward[0], 0, w.outward[1]), center: new THREE.Vector3(w.center[0] / scale, w.center[1] / scale, w.center[2] / scale) });
       }
     }
+    addPatches(src, seg, scale, floorIds, wallIds, ceilingIds);
   });
 }
 
@@ -1574,7 +1632,8 @@ function applyScanView(mode: 'solid' | 'edit' | 'top' | 'iso', camPos?: THREE.Ve
   for (const p of scanParts) {
     const m = p.mesh;
     m.scale.y = 1;
-    m.visible = p.shell || !(sc?.hideObjects && scanInfo.walls > 0); // objects can be left out, everywhere
+    const removed = !!sc?.hideObjects && scanInfo.walls > 0; // objects can be left out, everywhere
+    m.visible = p.patch ? removed : p.shell || !removed;
     let fade = false;
     if (!p.shell || mode === 'solid') { setScanCut(m, false); continue; }
     if (p.kind === 'ceiling') { m.visible = mode !== 'edit' || !camPos || camPos.y - scanGroup.position.y <= ceilY * s; continue; }
@@ -1590,6 +1649,7 @@ function applyScanView(mode: 'solid' | 'edit' | 'top' | 'iso', camPos?: THREE.Ve
       fade = _w.dot(dir) > 0;
     }
     setScanCut(m, fade);
+    if (p.patch && fade) m.visible = false; // a second faded layer would look more solid than the rest
   }
 }
 
