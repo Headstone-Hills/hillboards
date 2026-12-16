@@ -98,6 +98,8 @@ export interface RoomScan {
   clipY?: number;
   /** Light the scan with the scene's lights. Off (default) shows the lighting baked into the scan's texture. */
   lit?: boolean;
+  /** Let the scene's lights shade the scan in the camera view. On unless false. */
+  relight?: boolean;
   /** Split the scan into room shell (walls, floor, ceiling) and objects. Default on; off treats it all as one solid. */
   separate?: boolean;
   /** Leave out furniture and clutter, keeping walls, floor and ceiling. Needs walls to have been detected. */
@@ -123,6 +125,8 @@ export interface SceneLight {
   angle: number;
   /** 0 = hard-edged, 1 = very soft. Missing = 0.35. */
   softness?: number;
+  /** A gel over the light, #rrggbb. Missing = none. */
+  tint?: string;
 }
 
 export type FigureType = 'male' | 'female' | 'child';

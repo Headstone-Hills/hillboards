@@ -315,6 +315,20 @@ label.len-row input[type=number] { width: 72px; flex: none; }
 #prefabs .prefab small { opacity: .7; }
 #prefabs .shell { fill: #3a3f49; stroke: #cfd3da; stroke-width: .35; }
 #prefabs .piece { fill: #9aa3b2; stroke: #23262c; stroke-width: .08; }
-#prefabs .rug { fill: #56606f; }
-#prefabs .door { fill: #e0a458; }
-#prefabs .window { fill: #5b8ff0; }
+#prefabs .rug { fill: #56606f; stroke: none; }
+#prefabs .door { fill: #e0a458; stroke: none; }
+#prefabs .window { fill: #5b8ff0; stroke: none; }
+
+/* Light tints and the shot details chooser */
+.tints { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+.tints .chip { width: 20px; height: 20px; min-height: 0; padding: 0; border-radius: 50%; border: 2px solid transparent; }
+.tints .chip.active { border-color: #fff; }
+.tints input[type=color] { width: 30px; height: 24px; padding: 0; border: 0; background: none; }
+#shot-info { width: min(300px, calc(100% - 24px)); padding: 16px; background: #23262c; color: inherit; border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 24px 64px #000c; }
+#shot-info::backdrop { background: #0008; }
+#shot-info h2 { margin: 0 0 4px; font-size: 16px; }
+#shot-info p { margin: 0 0 10px; color: var(--muted); }
+#shot-info label { display: flex; gap: 8px; align-items: center; padding: 3px 0; }
+#shot-info button { margin-top: 12px; width: 100%; }
+
+#side label[hidden] { display: none !important; }

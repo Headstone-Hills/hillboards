@@ -13,6 +13,7 @@ import { footprint, medianColour } from './scanpatch.ts';
 import { pickFile, readDataUrl } from './pickfile.ts';
 import { turnAbout } from './turn.ts';
 import { alignScan } from './scanalign.ts';
+import { DEFAULT_INFO, SHOT_INFO, shotFacts, type InfoKey } from './shotinfo.ts';
 import { PREFABS, PREFAB_TYPES, buildPrefab, placePieces, type Prefab } from './prefabs.ts';
 import { matches } from './search.ts';
 import { MIN_TILT, aimAngles, aimPoint } from './lightaim.ts';
@@ -30,7 +31,7 @@ import { RigMarker, applyRig, panDirection, panToward } from './camerarig.ts';
 import { emptyProject } from './store.ts';
 import { LookPipeline } from './pipeline.ts';
 import { APERTURES, ISOS, SHUTTERS, exposureGain, kelvinToRgb, stopsFromReference, type Look } from './look.ts';
-import { burnInText, duplicateShot, moveItem, shotFileName, shotListCsv, shotNumber, zipStore } from './shots.ts';
+import { duplicateShot, moveItem, shotFileName, shotListCsv, shotNumber, zipStore } from './shots.ts';
 import { snapPoint, snapToGrid, type Vec2 } from './snap.ts';
 import { OPENING_DEFAULTS, clampT, fitOpening, nearestWall, overlaps, wallLength } from './openings.ts';
 import { CATALOG, catalogEntry, loadFurniture, mountOf, naturalSize, type Category, type Mount } from './catalog.ts';
@@ -804,8 +805,22 @@ function buildLightControls(host: HTMLElement, l: SceneLight) {
   slider('Brightness', l.intensity, 0, 10, 0.1, (n) => n.toFixed(1), 'intensity');
   slider('Colour', l.kelvin, 2000, 10000, 100, (n) => `${n} K ${n < 4500 ? 'warm' : n > 6500 ? 'cool' : 'neutral'}`, 'kelvin');
   const sw = el('span', '', { className: 'swatch' });
-  sw.style.background = `#${lightColor(l.kelvin).getHexString()}`;
+  sw.style.background = `#${lightColor(l.kelvin).multiply(new THREE.Color(l.tint ?? '#ffffff')).getHexString()}`;
   host.append(sw);
+  const tintRow = el('div', '', { className: 'tints' });
+  tintRow.append(el('span', 'Tint'));
+  for (const [name, hex] of [['Red', '#ff5a4d'], ['Orange', '#ff9d3b'], ['Yellow', '#ffe14d'], ['Green', '#5fe08a'], ['Cyan', '#4fd8ff'], ['Blue', '#5c7cff'], ['Magenta', '#ff5ce1']]) {
+    const b = el('button', '', { title: `${name} tint`, ariaLabel: `${name} tint`, className: l.tint === hex ? 'chip active' : 'chip' });
+    b.style.background = hex;
+    b.onclick = () => updateLight(l.id, { tint: hex });
+    tintRow.append(b);
+  }
+  const custom = el('input', '', { type: 'color', title: 'Any colour', ariaLabel: 'Tint colour', value: l.tint ?? '#ffffff' });
+  custom.addEventListener('change', () => updateLight(l.id, { tint: custom.value === '#ffffff' ? undefined : custom.value }));
+  const none = el('button', 'None', { title: 'No tint' });
+  none.onclick = () => updateLight(l.id, { tint: undefined });
+  tintRow.append(custom, none);
+  host.append(tintRow);
   slider('Height', l.height, 0.3, 8, 0.1, (n) => fmtFt(n), 'height');
   const bounds = sceneBounds();
   for (const [i, label, mid] of [[0, 'X', bounds.cx], [1, 'Z', bounds.cz]] as const) {
@@ -1968,16 +1983,49 @@ function buildScanParts(scale: number, separate: boolean) {
 }
 
 /** Swap every scan mesh between its lit and flat materials and collect the active ones. */
-function applyScanLighting(lit: boolean) {
+function applyScanLighting() {
   scanMats.length = 0; scanShellMats.length = 0;
   for (const p of scanParts) {
-    p.mesh.material = lit ? p.lit : p.flat;
+    p.mesh.material = p.flat;
     for (const mt of Array.isArray(p.mesh.material) ? p.mesh.material : [p.mesh.material]) { scanMats.push(mt); if (p.shell) scanShellMats.push(mt); }
     const shade = shadowCatcher(p.mesh);
-    shade.userData.wanted = !lit; // a lit scan takes shadows itself
-    shade.visible = !lit && renderer.shadowMap.enabled;
+    shade.userData.wanted = true;
+    shade.visible = renderer.shadowMap.enabled;
     scanMats.push(shade.material as THREE.Material); // cut away with the rest
   }
+}
+
+/**
+ * The scan's texture already holds the light it was captured in. To let the set's lights act on it without washing it
+ * out, their strength becomes a multiplier on that texture: about a third where none reaches, levelling off a little
+ * above the original where they are strong, and taking their colour.
+ */
+function relitFrom(flat: THREE.MeshBasicMaterial): THREE.MeshLambertMaterial {
+  const m = new THREE.MeshLambertMaterial({ map: flat.map, color: flat.color, vertexColors: flat.vertexColors, side: THREE.DoubleSide });
+  m.onBeforeCompile = (shader) => {
+    shader.fragmentShader = shader.fragmentShader
+      // work out the light on a white surface, then lay the captured colour back over it
+      .replace('#include <color_fragment>', '#include <color_fragment>\n  vec3 captured = diffuseColor.rgb;\n  diffuseColor.rgb = vec3(1.0);')
+      .replace('vec3 outgoingLight = reflectedLight.directDiffuse + reflectedLight.indirectDiffuse + totalEmissiveRadiance;', `vec3 arriving = reflectedLight.directDiffuse + reflectedLight.indirectDiffuse;
+  float strength = dot(arriving, vec3(0.2126, 0.7152, 0.0722));
+  vec3 hue = strength > 0.0001 ? arriving / strength : vec3(1.0);
+  vec3 outgoingLight = captured * (0.35 + 0.95 * (1.0 - exp(-strength / 2.0))) * mix(vec3(1.0), hue, 0.85);`);
+  };
+  return m;
+}
+/** Swap the scan to its shaded form for one rendering; returns how to put it back. */
+function relightScan(): () => void {
+  if (store.getState().project.scan?.relight === false) return () => {};
+  const back: (() => void)[] = [];
+  for (const p of scanParts) {
+    const mesh = p.mesh, was = mesh.material, shade = mesh.userData.shade as THREE.Mesh | undefined, shown = shade?.visible ?? false;
+    const relit = (mesh.userData.relit ??= new Map<THREE.Material, THREE.Material>()) as Map<THREE.Material, THREE.Material>;
+    const swap = (m: THREE.Material) => { let r = relit.get(m); if (!r) relit.set(m, (r = relitFrom(m as THREE.MeshBasicMaterial))); return r; };
+    mesh.material = Array.isArray(was) ? was.map(swap) : swap(was);
+    if (shade) shade.visible = false; // the shaded scan takes shadows itself
+    back.push(() => { mesh.material = was; if (shade) shade.visible = shown; });
+  }
+  return () => back.forEach((f) => f());
 }
 
 /**
@@ -2103,7 +2151,7 @@ async function syncScan(p: Project) {
   scanGroup.scale.setScalar(now.scale || 1);
   scanGroup.rotation.y = (now.rotY * Math.PI) / 180;
   scanGroup.position.set(now.offset[0], now.offset[1], now.offset[2]);
-  applyScanLighting(!!now.lit);
+  applyScanLighting();
   setScanOpacity(store.getState().mode === 'camera' ? 1 : now.opacity);
   setScanClip(true);
 }
@@ -2179,10 +2227,10 @@ function syncScanPanel() {
   sepBox.checked = sc.separate !== false;
   sepBox.addEventListener('change', () => patch({ separate: sepBox.checked }));
   sepRow.append(sepBox); scanPanel.append(adv(sepRow));
-  const litRow = el('label', 'Lit by scene lights ');
+  const litRow = el('label', 'Lights shade the scan ', { title: 'In the camera view and in shots, your lights brighten, tint and shadow the scan' });
   const litBox = el('input', '', { type: 'checkbox' });
-  litBox.checked = !!sc.lit;
-  litBox.addEventListener('change', () => patch({ lit: litBox.checked }));
+  litBox.checked = sc.relight !== false;
+  litBox.addEventListener('change', () => patch({ relight: litBox.checked }));
   litRow.append(litBox); scanPanel.append(adv(litRow));
   const row = el('div');
   const vis = el('button', sc.visible ? 'Hide' : 'Show'); vis.onclick = () => patch({ visible: !sc.visible });
@@ -2224,6 +2272,7 @@ function rebuildLights(p: Project) {
   lightBodies.clear();
   for (const l of p.lights) {
     const col = lightColor(l.kelvin);
+    if (l.tint) col.multiply(new THREE.Color(l.tint));
     const aim = new THREE.Vector3(l.aim[0], 0, l.aim[1]);
     let light: THREE.Light;
     if (l.kind === 'point') {
@@ -2288,10 +2337,12 @@ function withLookScene<T>(fn: () => T): T {
   };
   hemi.visible = sun.visible = !useLights; fill.visible = userLights.visible = useLights;
   setScanClip(false); applyScanView('solid');
+  const unlight = useLights ? relightScan() : null;
   lightGizmos.visible = false; floorMesh.visible = true; rigMarker.visible = false; if (grid) grid.visible = false;
   handles.group.visible = false; if (helper) helper.visible = false;
   frames.forEach((f) => { f.visible = true; setCut(f, false); f.scale.y = 1; });
   try { return fn(); } finally {
+    unlight?.();
     setScanClip(true);
     hemi.visible = saved.hemi; sun.visible = saved.sun; fill.visible = saved.fill; userLights.visible = saved.user; lightGizmos.visible = saved.giz; floorMesh.visible = saved.floor;
     rigMarker.visible = saved.marker; if (grid) grid.visible = saved.grid; handles.group.visible = saved.handles; if (helper) helper.visible = saved.helper;
@@ -2872,7 +2923,35 @@ function syncCamPanel() {
 
 // ---------- Shots: offscreen render, shot strip, export ----------
 let activeShot: string | null = null;
-const exportOpts = { frameLines: true, burnIn: true, longEdge: 1920 };
+type Details = 'image' | 'text' | 'both' | 'none';
+const exportOpts = { frameLines: true, details: 'image' as Details, info: new Set<InfoKey>(DEFAULT_INFO), longEdge: 1920 };
+const INFO_KEY = 'previs.shotinfo';
+try {
+  const saved = JSON.parse(localStorage.getItem(INFO_KEY) ?? 'null');
+  if (saved) { exportOpts.details = saved.details; exportOpts.info = new Set(saved.info); }
+} catch { /* first run, or private mode */ }
+const rememberDetails = () => { try { localStorage.setItem(INFO_KEY, JSON.stringify({ details: exportOpts.details, info: [...exportOpts.info] })); } catch { /* ignore */ } };
+let infoDialog: HTMLDialogElement | null = null;
+/** Which facts go with an exported shot. */
+function chooseDetails() {
+  if (!infoDialog) {
+    const dialog = el('dialog', '', { id: 'shot-info' });
+    dialog.append(el('h2', 'Details to include'), el('p', 'These go on the image, in the text file, or both.'));
+    for (const [key, label] of SHOT_INFO) {
+      const row = el('label', '');
+      const box = el('input', '', { type: 'checkbox', checked: exportOpts.info.has(key) });
+      box.addEventListener('change', () => { if (box.checked) exportOpts.info.add(key); else exportOpts.info.delete(key); rememberDetails(); });
+      row.append(box, el('span', label));
+      dialog.append(row);
+    }
+    const done = el('button', 'Done', { className: 'primary' });
+    done.onclick = () => dialog.close();
+    dialog.append(done);
+    document.body.append(dialog);
+    infoDialog = dialog;
+  }
+  infoDialog!.showModal();
+}
 
 /** Draw the frame guides and caption over a rendered shot. */
 function decorate(ctx: CanvasRenderingContext2D, W: number, H: number, caption: string | null) {
@@ -2895,14 +2974,21 @@ function decorate(ctx: CanvasRenderingContext2D, W: number, H: number, caption: 
     }
   }
   if (caption) {
-    const size = Math.max(12, Math.round(H * 0.03));
+    // a dark strip along the bottom, with as many lines as the facts need
+    const size = Math.max(12, Math.round(Math.min(W, H * 1.8) * 0.017)), pad = Math.round(size * 0.8), gap = '   ·   ';
     ctx.font = `${size}px system-ui, sans-serif`;
-    ctx.textBaseline = 'bottom';
-    ctx.shadowColor = 'rgba(0,0,0,0.9)';
-    ctx.shadowBlur = size / 3;
+    const lines: string[] = [];
+    for (const part of caption.split('\n')) {
+      const last = lines[lines.length - 1];
+      if (last !== undefined && ctx.measureText(last + gap + part).width <= W - pad * 2) lines[lines.length - 1] = last + gap + part;
+      else lines.push(part);
+    }
+    const lineH = Math.round(size * 1.45), top = H - lines.length * lineH - pad;
+    ctx.fillStyle = 'rgba(0,0,0,0.68)';
+    ctx.fillRect(0, top, W, H - top);
     ctx.fillStyle = '#fff';
-    ctx.fillText(caption, size, H - size * 0.6);
-    ctx.shadowBlur = 0;
+    ctx.textBaseline = 'middle';
+    lines.forEach((line, i) => ctx.fillText(line, pad, top + pad / 2 + lineH * (i + 0.5), W - pad * 2));
   }
 }
 
@@ -2969,9 +3055,15 @@ async function exportShots(which: 'one' | 'all') {
   const files: { name: string; data: Uint8Array }[] = [];
   for (const shot of list) {
     const i = shots.indexOf(shot);
-    const c = renderShotCanvas(shot.camera, shot.figures, exportOpts.longEdge, exportOpts.burnIn ? burnInText(shot, i) : null, exportOpts.frameLines);
+    const facts = exportOpts.details === 'none' ? [] : shotFacts(shot, i, snapWalls(), lookOf(), exportOpts.info);
+    const onImage = facts.length && exportOpts.details !== 'text' ? facts.map((f) => (f.key === 'shot' ? `Shot ${f.value}` : `${f.label}: ${f.value}`)).join('\n') : null;
+    const c = renderShotCanvas(shot.camera, shot.figures, exportOpts.longEdge, onImage, exportOpts.frameLines);
     const blob = await blobOf(c);
-    files.push({ name: shotFileName(shot, i), data: new Uint8Array(await blob.arrayBuffer()) });
+    const name = shotFileName(shot, i);
+    files.push({ name, data: new Uint8Array(await blob.arrayBuffer()) });
+    if (facts.length && exportOpts.details !== 'image') {
+      files.push({ name: name.replace(/\.png$/, '.txt'), data: new TextEncoder().encode(facts.map((f) => `${f.label}: ${f.value}`).join('\r\n') + '\r\n') });
+    }
   }
   if (files.length === 1) download(files[0].name, new Blob([files[0].data as BlobPart], { type: 'image/png' }));
   else download('hillboards-shots.zip', new Blob([zipStore(files) as BlobPart], { type: 'application/zip' }));
@@ -3027,7 +3119,7 @@ function syncStrip() {
   strip.append(side);
 
   const exp = el('div'); exp.className = 'shot-export';
-  const chk = (label: string, key: 'frameLines' | 'burnIn') => {
+  const chk = (label: string, key: 'frameLines') => {
     const l = el('label', label + ' '); const c = el('input', '', { type: 'checkbox', checked: exportOpts[key] });
     c.addEventListener('change', () => { exportOpts[key] = c.checked; });
     l.append(c); return l;
@@ -3039,7 +3131,12 @@ function syncStrip() {
   const b2 = el('button', 'Export all PNGs'); b2.disabled = !shots.length; b2.addEventListener('click', () => exportShots('all'));
   const b3 = el('button', 'Shot list CSV'); b3.disabled = !shots.length;
   b3.addEventListener('click', () => download('hillboards-shot-list.csv', new Blob([shotListCsv(store.getState().project.shots)], { type: 'text/csv' })));
-  exp.append(adv(chk('Frame lines', 'frameLines')), adv(chk('Lens info', 'burnIn')), adv(res), b1, b2, adv(b3));
+  const details = el('select', '', { title: 'Camera setup to go with each export', ariaLabel: 'Camera details' });
+  for (const [v, t] of [['image', 'Details on image'], ['text', 'Details in text file'], ['both', 'Details on both'], ['none', 'No details']] as const) details.append(el('option', t, { value: v, selected: v === exportOpts.details }));
+  details.addEventListener('change', () => { exportOpts.details = details.value as Details; rememberDetails(); });
+  const pickInfo = el('button', 'Choose details…');
+  pickInfo.addEventListener('click', chooseDetails);
+  exp.append(adv(chk('Frame lines', 'frameLines')), adv(details), adv(pickInfo), adv(res), b1, b2, adv(b3));
   strip.append(exp);
 }
 

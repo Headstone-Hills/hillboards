@@ -1,4 +1,4 @@
-import { fmtFt, toFt } from './units.ts';
+import { toFt } from './units.ts';
 import type { Shot } from './store.ts';
 import { sensorById } from './lens.ts';
 
@@ -43,13 +43,6 @@ export function shotListCsv(shots: Shot[]): string {
     rows.push([shotNumber(i), s.name, String(s.camera.focal), sensorById(s.camera.sensor).label, s.camera.aspect, toFt(s.camera.height).toFixed(2), s.note]);
   });
   return rows.map((r) => r.map(csvCell).join(',')).join('\r\n') + '\r\n';
-}
-
-/** One-line description printed onto exported images. */
-export function burnInText(shot: Shot, index: number): string {
-  const c = shot.camera;
-  const sensor = sensorById(c.sensor);
-  return `Shot ${shotNumber(index)}  ${c.focal} mm  ${sensor.label.split(' ')[0] === 'Super' ? 'Super 35' : sensor.label.replace(/\s\d.*$/, '')}  ${c.aspect}  camera ${fmtFt(c.height)}`;
 }
 
 // ---- Minimal ZIP writer (stored, no compression: PNGs are already compressed) ----
