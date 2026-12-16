@@ -475,6 +475,10 @@ function hover(e: PointerEvent) {
 }
 
 function press(e: PointerEvent) {
+  pressTool(e);
+  if (holding()) controls.enabled = false;
+}
+function pressTool(e: PointerEvent) {
   const s = store.getState();
   if (document.body.classList.contains('menu-open')) return; // that press only closes the menu
   if (s.mode === 'cast') return castDown(e);
@@ -500,6 +504,8 @@ function press(e: PointerEvent) {
     if (!pl) return;
     const prop = { id: crypto.randomUUID(), kind, pos: pl.pos, rot: pl.fixedRot ? pl.rot : ghostRot, ...(pl.y ? { y: pl.y } : {}) };
     s.commit((pr) => ({ ...pr, props: [...pr.props, prop] }));
+    // By touch, one tap places one piece and leaves it ready to drag.
+    if (e.pointerType === 'touch') { s.setTool('select'); s.select({ type: 'prop', id: prop.id }); }
   } else if (s.tool === 'light' && raw) {
     const l = newLight(lightKind, snapped(raw));
     s.commit((pr) => ({ ...pr, lights: [...pr.lights, l] }));
@@ -507,7 +513,7 @@ function press(e: PointerEvent) {
     s.setTool('select');
     s.select({ type: 'light', id: l.id });
   } else if (s.tool === 'select') {
-    const hit = pickObject(e);
+    const hit = pickUnder(e);
     s.select(hit ? { type: hit.type, id: hit.id } : null);
     if (hit?.type === 'light' && raw) lightDrag = { id: hit.id, part: hit.part === 'aim' ? 'aim' : 'body', before: s.project };
     if (hit?.type === 'prop' && raw) {
@@ -863,7 +869,40 @@ const showPeople = (on: boolean) => {
 peopleBtn.addEventListener('click', () => showPeople(peoplePanel.style.display === 'none'));
 
 // ---------- Furniture library ----------
-const dropProp = (e: DragEvent, kind: string) => {
+/** Follow a finger from a catalog card into the room. A swipe along the list is left to the browser to scroll. */
+function pullOut(down: PointerEvent, kind: string) {
+  let pulling = false;
+  const at = (e: PointerEvent) => ({ clientX: e.clientX, clientY: e.clientY - 36 }); // above the finger, where it can be seen
+  const inRoom = (p: { clientX: number; clientY: number }) => {
+    const r = canvas.getBoundingClientRect();
+    return p.clientX >= r.left && p.clientX <= r.right && p.clientY >= r.top && p.clientY <= r.bottom;
+  };
+  const move = (e: PointerEvent) => {
+    if (e.pointerId !== down.pointerId) return;
+    if (!pulling) {
+      if (Math.hypot(e.clientX - down.clientX, e.clientY - down.clientY) < 12) return;
+      pulling = true;
+      dragKind = kind;
+      store.getState().setTool('prop', kind);
+      furnPanel.classList.add('pulling');
+    }
+    if (inRoom(at(e))) { propPlacement = placeAt(at(e), kind, sizeOfKind(kind), ghostRot); updateTool(); }
+  };
+  const end = (e: PointerEvent) => {
+    if (e.pointerId !== down.pointerId) return;
+    window.removeEventListener('pointermove', move);
+    window.removeEventListener('pointerup', end);
+    window.removeEventListener('pointercancel', end);
+    if (!pulling) return;
+    furnPanel.classList.remove('pulling');
+    dragKind = '';
+    if (e.type === 'pointerup' && inRoom(at(e))) { dropProp(at(e), kind); showFurniture(false); } else store.getState().setTool('select');
+  };
+  window.addEventListener('pointermove', move);
+  window.addEventListener('pointerup', end);
+  window.addEventListener('pointercancel', end);
+}
+const dropProp = (e: { clientX: number; clientY: number }, kind: string) => {
   const pl = placeAt(e, kind, sizeOfKind(kind), 0);
   dragKind = '';
   if (!pl) { store.getState().setTool('select'); toast('Wall pieces need a wall under the cursor: drop onto a wall.'); return; }
@@ -908,7 +947,7 @@ let furnBuilt = false;
 function buildFurniturePanel() {
   furnBuilt = true;
   const head = el('div', '', { className: 'sec' });
-  head.append(el('span', 'Furniture'), el('small', 'Drag a piece into the room, or click it and then click the floor. It sits against walls or the ceiling by itself.'));
+  head.append(el('span', 'Furniture'), el('small', document.body.classList.contains('touch') ? 'Drag a piece into the room, or tap it and then tap the floor. It sits against walls or the ceiling by itself.' : 'Drag a piece into the room, or click it and then click the floor. It sits against walls or the ceiling by itself.'));
   furnPanel.append(head);
   head.prepend(closeButton(() => furnBtn.click()));
   const cats: Category[] = ['Living', 'Bedroom', 'Kitchen', 'Bathroom', 'Office', 'Decor & small', 'Wall & ceiling'];
@@ -924,7 +963,14 @@ function buildFurniturePanel() {
       card.dataset.key = c.key;
       const img = el('img', '', { alt: '' }); thumbInto(c.key, img);
       card.append(img, el('span', c.label), el('small', c.mount === 'wall' ? 'wall' : c.mount === 'ceiling' ? 'ceiling' : 'floor'));
-      card.addEventListener('click', () => { store.getState().setTool('prop', c.key); });
+      card.addEventListener('click', () => {
+        store.getState().setTool('prop', c.key);
+        if (document.body.classList.contains('touch')) showFurniture(false); // get the list off the floor
+      });
+      card.addEventListener('pointerdown', (e: PointerEvent) => {
+        card.draggable = e.pointerType !== 'touch';
+        if (e.pointerType === 'touch') pullOut(e, c.key);
+      });
       card.addEventListener('dragstart', (e: DragEvent) => {
         e.dataTransfer?.setData('text/previs-prop', c.key);
         dragKind = c.key;
@@ -937,11 +983,12 @@ function buildFurniturePanel() {
     furnPanel.append(sec);
   }
 }
-furnBtn.addEventListener('click', () => {
-  if (!furnBuilt) buildFurniturePanel();
-  furnPanel.style.display = furnPanel.style.display === 'none' ? '' : 'none';
-  furnBtn.classList.toggle('active', furnPanel.style.display !== 'none');
-});
+function showFurniture(on: boolean) {
+  if (on && !furnBuilt) buildFurniturePanel();
+  furnPanel.style.display = on ? '' : 'none';
+  furnBtn.classList.toggle('active', on);
+}
+furnBtn.addEventListener('click', () => showFurniture(furnPanel.style.display === 'none'));
 iconButton(furnBtn, 'furniture');
 furnBtn.title = 'Furniture and fixtures to drag into the room';
 tools.insertBefore(furnBtn, importBtn);
@@ -1039,6 +1086,19 @@ emptyCard.append(el('h2', 'Start your set'), el('p', 'Make a room to size, or dr
 document.body.append(emptyCard);
 
 // ---------- Navigation: drag empty space to orbit from any angle ----------
+/** What a press lands on. A fingertip is blunt, so a touch that just misses an item still takes it. */
+function pickUnder(e: PointerEvent) {
+  const hit = pickObject(e);
+  const item = (h: typeof hit) => h?.type === 'prop' || h?.type === 'light';
+  if (e.pointerType !== 'touch' || item(hit)) return hit;
+  for (const [dx, dy] of [[0, -16], [16, 0], [0, 16], [-16, 0]]) {
+    const near = pickObject({ clientX: e.clientX + dx, clientY: e.clientY + dy } as PointerEvent);
+    if (item(near)) return near;
+  }
+  return hit;
+}
+/** Is a finger or button holding something that moves? The camera must stay still while it is. */
+const holding = () => !!(drag || figDrag || lightDrag || handles.dragging);
 /** Should a left-button press start an orbit? Yes on empty space, never when it would grab something. */
 function leftOrbits(e: PointerEvent): boolean {
   if (e.shiftKey || e.altKey) return true; // shift-drag pans, alt-drag orbits, with any tool
@@ -1046,7 +1106,7 @@ function leftOrbits(e: PointerEvent): boolean {
   if (e.pointerType === 'touch' && placing()) return true;
   if (s.mode === 'build') {
     if (s.tool !== 'select') return false;
-    const hit = pickObject(e);
+    const hit = pickUnder(e);
     return !hit || (hit.type !== 'prop' && hit.type !== 'light');
   }
   if (s.mode === 'cast') {
@@ -1057,13 +1117,18 @@ function leftOrbits(e: PointerEvent): boolean {
   return false;
 }
 canvas.addEventListener('contextmenu', (e) => e.preventDefault());
-// Capture phase, so this runs before OrbitControls reads the mouse mapping.
-canvas.addEventListener('pointerdown', (e) => {
-  if (e.button !== 0) return;
+// On window, capture phase: ahead of OrbitControls in every browser, whatever order it runs the canvas's listeners in.
+window.addEventListener('pointerdown', (e) => {
+  if (e.target !== canvas || e.button !== 0) return;
+  const st = store.getState();
+  // Touching a piece of furniture while still holding the furniture tool means "move this", not "add another".
+  if (e.pointerType === 'touch' && st.mode === 'build' && st.tool === 'prop' && pickUnder(e)?.type === 'prop') st.setTool('select');
   const orbit = leftOrbits(e);
   controls.mouseButtons.LEFT = orbit ? THREE.MOUSE.ROTATE : (-1 as THREE.MOUSE);
   controls.touches.ONE = orbit ? THREE.TOUCH.ROTATE : (-1 as THREE.TOUCH); // so a finger can drag things
 }, true);
+// Let the camera move again once whatever was held is let go (after the handlers that finish the drag).
+for (const type of ['pointerup', 'pointercancel']) window.addEventListener(type, () => queueMicrotask(() => setTimeout(() => { controls.enabled = store.getState().mode !== 'camera'; })));
 
 function sceneExtent() {
   const b = sceneBounds();
@@ -1428,7 +1493,7 @@ function syncUi() {
   (document.getElementById('undo') as HTMLButtonElement).disabled = !s.past.length;
   (document.getElementById('redo') as HTMLButtonElement).disabled = !s.future.length;
   emptyCard.style.display = s.mode === 'build' && isEmptyProject(s.project) && !start ? '' : 'none';
-  controls.enabled = s.mode !== 'camera';
+  controls.enabled = s.mode !== 'camera' && !holding();
   rigMarker.visible = s.mode === 'camera';
   // The placing preview follows a cursor, so a finger has no use for it; it must never reach the camera's picture.
   if (castGhost) castGhost.visible = s.mode === 'cast' && !document.body.classList.contains('touch');
