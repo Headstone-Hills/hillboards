@@ -10,6 +10,7 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { deleteRoom, getRoom, isEmptyProject, listRooms, roomName, saveRoom, uniqueName, type SavedRoom } from './library.ts';
 import { CEILING, FLOOR, OBJECT, WALL0, segmentRoom } from './segment.ts';
 import { footprint, medianColour } from './scanpatch.ts';
+import { pickFile, readDataUrl } from './pickfile.ts';
 import { guessScanScale, rescaleToLength, scanFormatOf } from './scan.ts';
 import { USDLoader } from 'three/examples/jsm/loaders/USDLoader.js';
 import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
@@ -772,17 +773,14 @@ for (const [v, t] of [['point', 'Point'], ['spot', 'Spot'], ['directional', 'Sun
 lightSel.addEventListener('change', () => { lightKind = lightSel.value as LightKind; });
 const importBtn = el('button', 'Import model', { title: 'Import your own 3D model (GLB)' });
 iconButton(importBtn, 'import');
-importBtn.addEventListener('click', () => {
-  const inp = el('input', '', { type: 'file', accept: '.glb,.gltf' });
-  inp.onchange = async () => {
-    const f = inp.files?.[0]; if (!f) return;
-    const dataUrl = await new Promise<string>((res) => { const r = new FileReader(); r.onload = () => res(r.result as string); r.readAsDataURL(f); });
+importBtn.addEventListener('click', () => pickFile('.glb,.gltf', async (f) => {
+  try {
+    const dataUrl = await readDataUrl(f);
     const id = crypto.randomUUID();
     store.getState().commit((pr) => ({ ...pr, models: [...pr.models, { id, name: f.name.replace(/\.[^.]+$/, ''), dataUrl }] }));
     store.getState().setTool('prop', `model:${id}`);
-  };
-  inp.click();
-});
+  } catch { toast(`Could not read ${f.name}. Check that it has finished downloading to this computer.`, { error: true }); }
+}));
 adv(lightSel); adv(importBtn);
 tools.append(importBtn);
 /** The right-hand panel: what is selected first, then options for the current stage. */
@@ -1011,21 +1009,16 @@ document.getElementById('save')!.addEventListener('click', () => {
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 60_000);
 });
-document.getElementById('load')!.addEventListener('click', () => {
-  const inp = el('input', '', { type: 'file', accept: 'application/json' });
-  inp.onchange = async () => {
-    const f = inp.files?.[0]; if (!f) return;
-    try {
-      const json: unknown = JSON.parse(await f.text());
-      if (isBackup(json)) {
-        if (confirm('This is a full backup. Restore it? Rooms and downloaded people are added, and the open project is replaced (it is saved to Rooms first).')) await restoreFrom(json);
-        return;
-      }
-      store.getState().load(checkProject(json));
-    } catch { toast('That is not a HillBoards project or backup file.', { error: true }); }
-  };
-  inp.click();
-});
+document.getElementById('load')!.addEventListener('click', () => pickFile('application/json', async (f) => {
+  try {
+    const json: unknown = JSON.parse(await f.text());
+    if (isBackup(json)) {
+      if (confirm('This is a full backup. Restore it? Rooms and downloaded people are added, and the open project is replaced (it is saved to Rooms first).')) await restoreFrom(json);
+      return;
+    }
+    store.getState().load(checkProject(json));
+  } catch { toast('That is not a HillBoards project or backup file.', { error: true }); }
+}));
 
 
 for (const [id, icon] of [['undo', 'undo'], ['redo', 'redo'], ['new-room', 'newRoom'], ['rooms-menu', 'rooms'], ['save', 'save'], ['load', 'open'], ['help', 'help']] as [string, IconName][]) iconButton(document.getElementById(id)!, icon);
@@ -1719,16 +1712,13 @@ async function syncScan(p: Project) {
 const scanBtn = el('button', 'Import scan');
 iconButton(scanBtn, 'scan');
 scanBtn.title = 'GLB, OBJ or USDZ from an iPhone LiDAR scanning app (Polycam, Scaniverse, 3d Scanner App…)';
-scanBtn.addEventListener('click', () => {
-  const inp = el('input', '', { type: 'file', accept: '.glb,.gltf,.obj,.usdz,.usdc,.usda,.usd' });
-  inp.onchange = async () => {
-    const f = inp.files?.[0]; if (!f) return;
-    const dataUrl = await new Promise<string>((res) => { const r = new FileReader(); r.onload = () => res(r.result as string); r.readAsDataURL(f); });
+scanBtn.addEventListener('click', () => pickFile('.glb,.gltf,.obj,.usdz,.usdc,.usda,.usd', async (f) => {
+  try {
+    const dataUrl = await readDataUrl(f);
     const scan: RoomScan = { name: f.name, format: scanFormatOf(f.name), dataUrl, scale: 0, rotY: 0, offset: [0, 0, 0], opacity: 1, visible: true };
     store.getState().commit((pr) => ({ ...pr, scan }));
-  };
-  inp.click();
-});
+  } catch { toast(`Could not read ${f.name}. Check that it has finished downloading to this computer.`, { error: true }); }
+}));
 adv(scanBtn);
 tools.append(scanBtn);
 
