@@ -4,7 +4,7 @@ import { toast } from './toast.ts';
 import { fmtFt, fromFt, ftValue } from './units.ts';
 import * as THREE from 'three';
 import { backupJson, isBackup, restoreBackup, type Backup } from './backup.ts';
-import { buildHelp } from './help.ts';
+import { DESKTOP, buildHelp } from './help.ts';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { deleteRoom, getRoom, isEmptyProject, listRooms, roomName, saveRoom, uniqueName, type SavedRoom } from './library.ts';
@@ -103,7 +103,33 @@ const wallMat = new THREE.MeshStandardMaterial({ color: 0xd8d4cc });
 const paneMat = new THREE.MeshStandardMaterial({ color: 0x9cc7e8, transparent: true, opacity: 0.35 });
 const pickMat = new THREE.MeshBasicMaterial({ visible: false });
 
-interface Frame extends THREE.Group { userData: { wall: Wall; mid: THREE.Vector3; normal: THREE.Vector3 } }
+// ----- Cut-away walls stay faintly visible -----
+const CUT_OPACITY = 0.15;
+const faded = new WeakMap<THREE.Material, THREE.Material>();
+function fadedCopy(src: THREE.Material): THREE.Material {
+  if (src === pickMat) return src;
+  let m = faded.get(src);
+  if (!m) { m = src.clone(); m.transparent = true; m.depthWrite = false; faded.set(src, m); }
+  m.opacity = Math.min(src.opacity, CUT_OPACITY);
+  m.clippingPlanes = src.clippingPlanes;
+  return m;
+}
+/** Fade a mesh, or put its own material back. */
+function fadeMesh(mesh: THREE.Mesh, cut: boolean) {
+  const u = mesh.userData;
+  if (mesh.material === u.faded) { if (cut) return; mesh.material = u.solid; mesh.castShadow = u.shadow; return; }
+  if (!cut) return;
+  u.solid = mesh.material; u.shadow = mesh.castShadow;
+  u.faded = Array.isArray(mesh.material) ? mesh.material.map(fadedCopy) : fadedCopy(mesh.material);
+  mesh.material = u.faded; mesh.castShadow = false;
+}
+/** A cut wall is see-through, and clicks and furniture go past it. */
+function setCut(wall: THREE.Object3D, cut: boolean) {
+  wall.userData.cut = cut;
+  wall.traverse((o) => { if ((o as THREE.Mesh).isMesh) fadeMesh(o as THREE.Mesh, cut); });
+}
+
+interface Frame extends THREE.Group { userData: { wall: Wall; mid: THREE.Vector3; normal: THREE.Vector3; cut?: boolean } }
 let frames: Frame[] = [];
 
 function disposeChildren(g: THREE.Group) {
@@ -240,7 +266,7 @@ function applyCutaway() {
   const on = store.getState().cutaway && frames.length >= 3 && tilt >= CUTAWAY_MIN_TILT_DEG;
   for (const f of frames) {
     const toCam = cam.position.clone().sub(f.userData.mid);
-    f.visible = !(on && f.userData.normal.dot(toCam) > 0); // hide walls the camera is outside of
+    setCut(f, on && f.userData.normal.dot(toCam) > 0); // fade walls the camera is outside of
   }
 }
 
@@ -281,7 +307,7 @@ function pickObject(e: PointerEvent): { type: 'wall' | 'opening' | 'prop' | 'lig
   for (const h of hits) {
     let o: THREE.Object3D | null = h.object;
     let visible = true;
-    while (o) { if (!o.visible) visible = false; o = o.parent; }
+    while (o) { if (!o.visible || o.userData.cut) visible = false; o = o.parent; }
     if (!visible) continue;
     const root = h.object.userData.propRoot as THREE.Object3D | undefined;
     const pick = (root ?? h.object).userData.pick;
@@ -382,7 +408,7 @@ function snapWalls() {
   for (const r of scanWallRuns) runs.push({ a: w(r.a), b: w(r.b), thickness: 0 });
   return runs;
 }
-const isShown = (o: THREE.Object3D | null) => { while (o) { if (!o.visible) return false; o = o.parent; } return true; };
+const isShown = (o: THREE.Object3D | null) => { while (o) { if (!o.visible || o.userData.cut) return false; o = o.parent; } return true; };
 function placeAt(e: { clientX: number; clientY: number }, kind: string, size: Size3, rot: number, raw0?: Vec2): Placement | null {
   const s = store.getState();
   const mount = kindMount(kind);
@@ -956,7 +982,7 @@ cutBtn.addEventListener('click', () => store.getState().toggleCutaway());
 adv(snapBtn);
 const viewCard = card('Viewing', 'view-card');
 snapBtn.textContent = 'Snap to grid'; snapBtn.title = 'Snap to grid (G)';
-cutBtn.textContent = 'Hide near walls'; cutBtn.title = 'Cut away the walls between you and the room (C)';
+cutBtn.textContent = 'Fade near walls'; cutBtn.title = 'See through the walls between you and the room (C)';
 viewCard.append(snapBtn, cutBtn);
 
 // Cast toolbar
@@ -982,7 +1008,7 @@ document.getElementById('redo')!.addEventListener('click', () => store.getState(
 document.getElementById('save')!.addEventListener('click', () => {
   const a = el('a', '', { href: URL.createObjectURL(new Blob([JSON.stringify(store.getState().project, null, 2)], { type: 'application/json' })), download: 'hillboards-project.json' });
   a.click();
-  URL.revokeObjectURL(a.href);
+  setTimeout(() => URL.revokeObjectURL(a.href), 60_000);
 });
 document.getElementById('load')!.addEventListener('click', () => {
   const inp = el('input', '', { type: 'file', accept: 'application/json' });
@@ -1537,6 +1563,7 @@ const _q = new THREE.Vector3(), _w = new THREE.Vector3();
  *  top:   plan view, walls flattened, no ceiling.
  *  iso:   walls facing `dir` hide, no ceiling.
  */
+const setScanCut = (m: THREE.Mesh, cut: boolean) => { m.userData.cut = cut; fadeMesh(m, cut); };
 function applyScanView(mode: 'solid' | 'edit' | 'top' | 'iso', camPos?: THREE.Vector3, dir?: THREE.Vector3) {
   if (!scanParts.length) return;
   const sc = store.getState().project.scan;
@@ -1547,19 +1574,21 @@ function applyScanView(mode: 'solid' | 'edit' | 'top' | 'iso', camPos?: THREE.Ve
   for (const p of scanParts) {
     const m = p.mesh;
     m.scale.y = 1; m.visible = true;
-    if (!p.shell || mode === 'solid') continue;
+    let fade = false;
+    if (!p.shell || mode === 'solid') { setScanCut(m, false); continue; }
     if (p.kind === 'ceiling') { m.visible = mode !== 'edit' || !camPos || camPos.y - scanGroup.position.y <= ceilY * s; continue; }
-    if (p.kind !== 'wall') continue;
-    if (mode === 'top') { m.scale.y = 0.04; continue; }
-    if (!cut) continue;
+    if (p.kind !== 'wall') { setScanCut(m, false); continue; }
+    if (mode === 'top') { m.scale.y = 0.04; setScanCut(m, false); continue; }
+    if (!cut) { setScanCut(m, false); continue; }
     _w.copy(p.outward!).applyQuaternion(q);
     if (mode === 'edit') {
-      if (tilt < CUTAWAY_MIN_TILT_DEG || !camPos) continue;
+      if (tilt < CUTAWAY_MIN_TILT_DEG || !camPos) { setScanCut(m, false); continue; }
       _q.copy(p.center!).multiplyScalar(s).applyQuaternion(q).add(scanGroup.position);
-      m.visible = !(_w.dot(camPos.clone().sub(_q)) > 0);
+      fade = _w.dot(camPos.clone().sub(_q)) > 0;
     } else if (dir) {
-      m.visible = !(_w.dot(dir) > 0);
+      fade = _w.dot(dir) > 0;
     }
+    setScanCut(m, fade);
   }
 }
 
@@ -1784,18 +1813,18 @@ function withLookScene<T>(fn: () => T): T {
   const saved = {
     hemi: hemi.visible, sun: sun.visible, fill: fill.visible, user: userLights.visible, giz: lightGizmos.visible, floor: floorMesh.visible,
     marker: rigMarker.visible, grid: grid?.visible ?? true, handles: handles.group.visible, helper: helper?.visible ?? true,
-    frames: frames.map((f) => [f.visible, f.scale.y] as const),
+    frames: frames.map((f) => [f.visible, f.scale.y, !!f.userData.cut] as const),
   };
   hemi.visible = sun.visible = !useLights; fill.visible = userLights.visible = useLights;
   setScanClip(false); applyScanView('solid');
   lightGizmos.visible = false; floorMesh.visible = true; rigMarker.visible = false; if (grid) grid.visible = false;
   handles.group.visible = false; if (helper) helper.visible = false;
-  frames.forEach((f) => { f.visible = true; f.scale.y = 1; });
+  frames.forEach((f) => { f.visible = true; setCut(f, false); f.scale.y = 1; });
   try { return fn(); } finally {
     setScanClip(true);
     hemi.visible = saved.hemi; sun.visible = saved.sun; fill.visible = saved.fill; userLights.visible = saved.user; lightGizmos.visible = saved.giz; floorMesh.visible = saved.floor;
     rigMarker.visible = saved.marker; if (grid) grid.visible = saved.grid; handles.group.visible = saved.handles; if (helper) helper.visible = saved.helper;
-    frames.forEach((f, i) => { f.visible = saved.frames[i][0]; f.scale.y = saved.frames[i][1]; });
+    frames.forEach((f, i) => { f.visible = saved.frames[i][0]; f.scale.y = saved.frames[i][1]; setCut(f, saved.frames[i][2]); });
   }
 }
 
@@ -1928,6 +1957,7 @@ function renderMulti() {
   cameraRect = cr;
 
   // Camera view: what the lens sees. Nothing hidden, no editing aids.
+  frames.forEach((f) => { setCut(f, false); });
   {
     const pr = renderer.getPixelRatio();
     renderer.setViewport(cr.x, H - cr.y - cr.h, cr.w, cr.h);
@@ -1937,7 +1967,7 @@ function renderMulti() {
 
   // Top-down: walls flattened so they never block the floor plan.
   rigMarker.visible = true;
-  frames.forEach((f) => { f.visible = true; f.scale.y = 0.04; });
+  frames.forEach((f) => { setCut(f, false); f.scale.y = 0.04; });
   applyScanView('top');
   renderViewport(topCam, rects.top);
 
@@ -1945,10 +1975,10 @@ function renderMulti() {
   frames.forEach((f) => { f.scale.y = 1; });
   const dir = isoCam.position.clone().sub(new THREE.Vector3(sceneBounds().cx, 0, sceneBounds().cz));
   const on = store.getState().cutaway && frames.length >= 3;
-  frames.forEach((f) => { f.visible = !(on && f.userData.normal.dot(dir) > 0); });
+  frames.forEach((f) => { setCut(f, on && f.userData.normal.dot(dir) > 0); });
   applyScanView('iso', undefined, dir);
   renderViewport(isoCam, rects.iso);
-  frames.forEach((f) => { f.visible = true; });
+  frames.forEach((f) => { setCut(f, false); });
 }
 
 // DOM overlays: panel labels, frame lines
@@ -2494,6 +2524,13 @@ async function restoreFrom(backup: Backup) {
   } catch (err) { toast('Could not restore the backup: ' + (err instanceof Error ? err.message : err), { error: true }); }
 }
 const help = buildHelp({ backup: () => void makeBackup() });
+// Offer the Mac app to people using a Mac in a browser.
+if (!DESKTOP && /Mac/.test(navigator.platform) && !navigator.maxTouchPoints) {
+  const b = el('button', 'Mac app', { id: 'get-app', title: 'Download HillBoards as a Mac app' });
+  iconButton(b, 'save', 'Mac app');
+  b.addEventListener('click', () => help.open('Mac app'));
+  document.getElementById('help')!.before(b);
+}
 document.getElementById('help')!.addEventListener('click', () => help.open());
 help.openOnFirstVisit();
 for (const type of ['error', 'unhandledrejection'] as const) {
@@ -2501,7 +2538,7 @@ for (const type of ['error', 'unhandledrejection'] as const) {
 }
 
 // Installed and offline use (built app only: in development it would serve stale files).
-if (import.meta.env.PROD && 'serviceWorker' in navigator) {
+if (import.meta.env.PROD && location.protocol.startsWith('http') && 'serviceWorker' in navigator) {
   navigator.serviceWorker.register('./sw.js').then((reg) => {
     reg.addEventListener('updatefound', () => {
       const next = reg.installing;

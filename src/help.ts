@@ -5,6 +5,9 @@ import zustand from '../node_modules/zustand/LICENSE?raw';
 import rocketbox from '../public/cast/LICENSE-Rocketbox-MIT.txt?raw';
 
 const SEEN = 'previs.seenHelp';
+/** True inside the Mac app, which serves the same files from its own address. */
+export const DESKTOP = location.protocol === 'app:';
+const DMG = 'https://github.com/Headstone-Hills/hillboards/releases/latest/download/HillBoards.dmg';
 
 const FFLATE = `MIT License
 
@@ -44,7 +47,7 @@ const PAGES: Record<string, string> = {
       <tr><td>V · W · D · N · P · L</td><td>Select · Wall · Door · Window · Prop · Light</td></tr>
       <tr><td>Camera mode</td><td>Drag the camera or its yellow aim dot in the top view; [ and ] turn the corner view; double-click resets it</td></tr>
       <tr><td>G</td><td>Snap to grid on or off</td></tr>
-      <tr><td>C</td><td>Wall cutaway on or off</td></tr>
+      <tr><td>C</td><td>Fade near walls on or off</td></tr>
       <tr><td>⌘/Ctrl Z, ⇧⌘Z</td><td>Undo, redo</td></tr>
     </table>`,
   'Your data': `
@@ -69,6 +72,18 @@ const PAGES: Record<string, string> = {
     <p>HillBoards is not made or endorsed by any of these authors. It is a planning tool: check measurements on set, and don't rely on it for rigging, structural or safety decisions.</p>
     ${licence('HillBoards licence', own)}${licence('Microsoft Rocketbox licence', rocketbox)}${licence('three.js licence', three)}${licence('zustand licence', zustand)}${licence('fflate licence', FFLATE)}`,
 };
+
+if (!DESKTOP) {
+  PAGES['Mac app'] = `
+    <p>Run HillBoards as its own app, outside the browser. It works without a connection (only <b>More people…</b> needs one). For macOS 14 or later, Apple silicon and Intel.</p>
+    <p><a class="download" href="${DMG}">Download HillBoards.dmg</a></p>
+    <ol>
+      <li>Open the file and drag <b>HillBoards</b> onto <b>Applications</b>.</li>
+      <li>Open it. The app isn't registered with Apple, so the first time macOS will block it.</li>
+      <li>Go to <b>System Settings → Privacy &amp; Security</b>, scroll down and press <b>Open Anyway</b>.</li>
+    </ol>
+    <p>The app keeps its own saved work. To bring yours over, choose <b>Your data → Back up everything</b> here, then <b>Open file</b> in the app.</p>`;
+}
 
 export function buildHelp(actions: { backup(): void }): { open(page?: string): void; openOnFirstVisit(): void } {
   const box = document.createElement('dialog');

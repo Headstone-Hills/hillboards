@@ -201,3 +201,4 @@ body[data-ui=simple] .adv { display: none !important; }
 #help-box .muted { opacity: .65; }
 #help-box pre { white-space: pre-wrap; font-size: 11px; opacity: .8; }
 #no-webgl { max-width: 440px; margin: 20vh auto; padding: 0 16px; line-height: 1.6; }
+#help-box a.download { display: inline-block; background: var(--accent); color: #fff; padding: 8px 16px; border-radius: 6px; text-decoration: none; }

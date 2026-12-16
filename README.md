@@ -31,6 +31,15 @@ Visitors get the new version after closing all HillBoards windows.
 - [ ] Check the privacy text against the chosen host's logging.
 - [ ] Try it in Safari, Chrome, Firefox and Edge, on Mac and Windows, and on an iPad.
 
+## Mac app
+
+```bash
+npm run app   # release/HillBoards.dmg
+```
+
+Attach the DMG to a GitHub release named `HillBoards.dmg`; Help → Mac app links to the latest one.
+It is signed only locally, so macOS asks users to approve it once (System Settings → Privacy & Security).
+
 ## Licence
 
 MIT, see [LICENSE](LICENSE). Bundled people, furniture and libraries keep their own licences.
