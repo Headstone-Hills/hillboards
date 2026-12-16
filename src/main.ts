@@ -1848,7 +1848,7 @@ function addPatches(src: ScanSrc, seg: ReturnType<typeof segmentRoom>, scale: nu
 function buildScanParts(scale: number, separate: boolean) {
   scanRoom = null;
   for (const p of scanParts) if (p.mesh.geometry !== p.mesh.userData.srcGeo) p.mesh.geometry.dispose();
-  scanGroup.clear(); scanParts = [];
+  scanGroup.clear(); scanParts = []; shadowCatchers.length = 0;
   scanInfo = { walls: 0, floor: false, ceiling: false, ceilingM: null, shellTris: 0, objectTris: 0 }; scanWallRuns = []; scanFloor = 0;
   const counts = scanSrc.map((x) => triCountOf(x.geo));
   const total = counts.reduce((a, b) => a + b, 0);
@@ -1905,7 +1905,29 @@ function applyScanLighting(lit: boolean) {
   for (const p of scanParts) {
     p.mesh.material = lit ? p.lit : p.flat;
     for (const mt of Array.isArray(p.mesh.material) ? p.mesh.material : [p.mesh.material]) { scanMats.push(mt); if (p.shell) scanShellMats.push(mt); }
+    const shade = shadowCatcher(p.mesh);
+    shade.userData.wanted = !lit; // a lit scan takes shadows itself
+    shade.visible = !lit && renderer.shadowMap.enabled;
+    scanMats.push(shade.material as THREE.Material); // cut away with the rest
   }
+}
+
+/**
+ * The scan is normally drawn with the lighting baked into its texture, which cannot show a shadow. This lays an
+ * invisible copy of the surface over it that draws nothing but the shadows falling there.
+ */
+const shadowCatchers: THREE.Mesh[] = [];
+function shadowCatcher(mesh: THREE.Mesh): THREE.Mesh {
+  if (mesh.userData.shade) return mesh.userData.shade;
+  const mat = new THREE.ShadowMaterial({ opacity: 0.45, side: THREE.DoubleSide, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+  const shade = new THREE.Mesh(mesh.geometry, mat);
+  shade.receiveShadow = true;
+  shade.raycast = () => {};
+  shade.onBeforeRender = () => { mat.opacity = 0.45 * ((mesh.material as THREE.Material).opacity ?? 1); }; // fade with the wall
+  mesh.add(shade);
+  mesh.userData.shade = shade;
+  shadowCatchers.push(shade);
+  return shade;
 }
 
 /** Opacity applies to the room shell only; objects stay solid. */
@@ -2113,6 +2135,7 @@ function setShadows(on: boolean) {
   shadowsApplied = on;
   renderer.shadowMap.enabled = on;
   renderer.shadowMap.type = THREE.PCFShadowMap; // the kind whose blur radius is adjustable
+  for (const c of shadowCatchers) c.visible = on && c.userData.wanted;
   userLights.traverse((o) => { if ((o as THREE.Light).isLight && 'castShadow' in o) (o as THREE.Light).castShadow = on; });
   scene.traverse((o) => { const m = (o as THREE.Mesh).material; if (m) (Array.isArray(m) ? m : [m]).forEach((x) => { x.needsUpdate = true; }); });
 }
