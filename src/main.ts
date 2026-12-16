@@ -12,13 +12,14 @@ import { CEILING, FLOOR, OBJECT, WALL0, segmentRoom } from './segment.ts';
 import { footprint, medianColour } from './scanpatch.ts';
 import { pickFile, readDataUrl } from './pickfile.ts';
 import { turnAbout } from './turn.ts';
+import { alignScan } from './scanalign.ts';
 import { matches } from './search.ts';
 import { MIN_TILT, aimAngles, aimPoint } from './lightaim.ts';
 import { bindPointer, watchLayout } from './touch.ts';
 import { guessScanScale, rescaleToLength, scanFormatOf } from './scan.ts';
 import { USDLoader } from 'three/examples/jsm/loaders/USDLoader.js';
 import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
-import { store, checkProject, startAutosave, type CameraRig, type Figure, type LightKind, type RoomScan, type SceneLight, type Shot, type FigureType, type Mode, type Project, type Tool, type Wall } from './store.ts';
+import { store, checkProject, startAutosave, type CameraRig, type Figure, type LightKind, type RoomScan, type SceneLight, type Shot, type FigureType, type Mode, type Project, type Tool, type Wall, type Opening } from './store.ts';
 import { CHARACTERS, DEFAULT_HEIGHT, FigureView, HEIGHT_RANGE, PRESETS, characterById, characterOf, forgetCharacter, presetPose } from './figures.ts';
 import { PEOPLE, downloadPerson, installedIds, removePerson } from './people.ts';
 import { JOINTS, PoseHandles, jointAngles, setJointAngles, sliderJointFor } from './posing.ts';
@@ -30,7 +31,7 @@ import { LookPipeline } from './pipeline.ts';
 import { APERTURES, ISOS, SHUTTERS, exposureGain, kelvinToRgb, stopsFromReference, type Look } from './look.ts';
 import { burnInText, duplicateShot, moveItem, shotFileName, shotListCsv, shotNumber, zipStore } from './shots.ts';
 import { snapPoint, snapToGrid, type Vec2 } from './snap.ts';
-import { OPENING_DEFAULTS, clampT, nearestWall, overlaps, wallLength } from './openings.ts';
+import { OPENING_DEFAULTS, clampT, fitOpening, nearestWall, overlaps, wallLength } from './openings.ts';
 import { CATALOG, catalogEntry, loadFurniture, mountOf, naturalSize, type Category, type Mount } from './catalog.ts';
 import { ceilingY, snapBackToWall, wallMountPlacement, type Size3 } from './furniture.ts';
 
@@ -331,6 +332,36 @@ let ghostKey = '';
 const preview = new THREE.Line(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0x5b8ff0 }));
 preview.visible = false;
 const dot = new THREE.Mesh(new THREE.SphereGeometry(0.08), new THREE.MeshBasicMaterial({ color: 0x5b8ff0 }));
+/** Size the next door or window will be placed at, changed in the tool panel. */
+const nextOpening = { door: { ...OPENING_DEFAULTS.door } as { width: number; height: number; sill: number }, window: { ...OPENING_DEFAULTS.window } as { width: number; height: number; sill: number } };
+/** The same size, trimmed to sit under the top of this wall. */
+function underWall(d: { width: number; height: number; sill: number }, w: Wall) {
+  const height = Math.min(d.height, w.height - 0.02);
+  return { width: d.width, height, sill: Math.max(0, Math.min(d.sill, w.height - 0.02 - height)) };
+}
+/** A length in feet: a slider for judging by eye and a box for exact figures. Values in and out are metres. */
+function lengthRow(label: string, title: string, value: number, min: number, max: number, live: (m: number) => void, done: (m: number) => void) {
+  const lab = el('label', `${label} ft `, { className: 'pos-row len-row', title });
+  const r = el('input', '', { type: 'range', min: String(Math.floor(ftValue(min) * 20) / 20), max: String(Math.ceil(ftValue(Math.max(max, value)) * 20) / 20), step: '0.05', ariaLabel: title });
+  const box = el('input', '', { type: 'number', step: '0.25' });
+  r.value = box.value = String(Math.round(ftValue(value) * 100) / 100);
+  r.addEventListener('input', () => { box.value = r.value; live(fromFt(Number(r.value))); });
+  r.addEventListener('change', () => done(fromFt(Number(r.value))));
+  box.addEventListener('change', () => { const n = Number(box.value); if (box.value !== '' && Number.isFinite(n) && (min < 0 || n >= 0)) done(fromFt(n)); });
+  lab.append(r, box);
+  return lab;
+}
+/** Give a number box a slider that drives it. The box's own change handler still does the work. */
+function withSlider(box: HTMLInputElement, min: number, max: number, step = 0.05) {
+  const lab = box.parentElement!, now = Number(box.value);
+  const r = el('input', '', { type: 'range', min: String(Math.min(min, Math.floor(now))), max: String(Math.max(max, Math.ceil(now))), step: String(step), ariaLabel: lab.textContent!.trim() });
+  r.value = box.value;
+  r.addEventListener('input', () => { box.value = r.value; });
+  r.addEventListener('change', () => box.dispatchEvent(new Event('change')));
+  box.addEventListener('change', () => { r.value = box.value; });
+  box.before(r);
+  lab.classList.add('len-row');
+}
 const openingGhost = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial({ color: 0x5b8ff0, transparent: true, opacity: 0.5 }));
 openingGhost.visible = false;
 scene.add(preview, dot, openingGhost);
@@ -354,10 +385,11 @@ function updateTool() {
       status.textContent = `Length ${fmtFt(Math.hypot(cursor[0] - start[0], cursor[1] - start[1]))} · height ${fmtFt(s.project.wallHeight)} · click to place, Esc to finish`;
     } else status.textContent = 'Click the floor to start a wall · right-drag pans · wheel zooms';
   } else if (s.tool === 'door' || s.tool === 'window') {
-    const d = OPENING_DEFAULTS[s.tool];
+    let d = nextOpening[s.tool];
     openingTarget = null;
     const hit = nearestWall(cursor, s.project.walls);
     if (hit) {
+      d = underWall(d, hit.wall);
       const t = clampT(hit.t, d.width, wallLength(hit.wall));
       if (t !== null) {
         const ok = !overlaps(t, d.width, hit.wall.id, s.project.openings);
@@ -496,9 +528,14 @@ function pressTool(e: PointerEvent) {
     s.commit((pr) => ({ ...pr, walls: [...pr.walls, { id: crypto.randomUUID(), a, b, height: pr.wallHeight, thickness: fromFt(0.5) }] }));
     start = p;
     updateTool();
+  } else if ((s.tool === 'door' || s.tool === 'window') && pickObject(e)?.type === 'opening') {
+    // pressing on one that is already there is for changing it
+    const id = pickObject(e)!.id;
+    s.setTool('select');
+    s.select({ type: 'opening', id });
   } else if ((s.tool === 'door' || s.tool === 'window') && openingTarget?.ok) {
     const { wall, t } = openingTarget;
-    const d = OPENING_DEFAULTS[s.tool];
+    const d = underWall(nextOpening[s.tool], wall);
     const kind = s.tool;
     s.commit((pr) => ({ ...pr, openings: [...pr.openings, { id: crypto.randomUUID(), wallId: wall.id, t, kind, ...d }] }));
   } else if (s.tool === 'prop' && raw) {
@@ -769,6 +806,11 @@ function buildLightControls(host: HTMLElement, l: SceneLight) {
   sw.style.background = `#${lightColor(l.kelvin).getHexString()}`;
   host.append(sw);
   slider('Height', l.height, 0.3, 8, 0.1, (n) => fmtFt(n), 'height');
+  const bounds = sceneBounds();
+  for (const [i, label, mid] of [[0, 'X', bounds.cx], [1, 'Z', bounds.cz]] as const) {
+    host.append(lengthRow(label, `Light ${label} position`, l.pos[i], Math.min(l.pos[i], mid - bounds.r - 1.5), Math.max(l.pos[i], mid + bounds.r + 1.5), () => {},
+      (m) => updateLight(l.id, { pos: i === 0 ? [m, l.pos[1]] : [l.pos[0], m] })));
+  }
   const del = el('button', 'Delete light');
   del.onclick = () => { store.getState().commit((pr) => ({ ...pr, lights: pr.lights.filter((x) => x.id !== l.id) })); };
   host.append(del);
@@ -863,7 +905,23 @@ const card = (title: string, id: string) => {
 };
 const toolCard = card('Tool options', 'tool-card');
 propSel.setAttribute('aria-label', 'Model to place'); lightSel.setAttribute('aria-label', 'Light direction');
-toolCard.append(propSel, lightSel, lightShape);
+const openingSize = el('div', '', { id: 'opening-size' });
+toolCard.append(propSel, lightSel, lightShape, openingSize);
+let openingSizeFor = '';
+function syncOpeningSize(tool: string) {
+  const kind = tool === 'door' || tool === 'window' ? tool : '';
+  openingSize.style.display = kind ? '' : 'none';
+  if (kind === openingSizeFor) return;
+  openingSizeFor = kind;
+  if (!kind) return;
+  const d = nextOpening[kind];
+  const row = (label: string, title: string, key: 'width' | 'height' | 'sill', min: number, max: number) =>
+    lengthRow(label, title, d[key], min, max, (m) => { d[key] = m; }, (m) => { d[key] = Math.max(m, key === 'sill' ? 0 : 0.3); openingSizeFor = ''; syncOpeningSize(kind); });
+  openingSize.replaceChildren(
+    el('small', `Size of the next ${kind}. Click one that is already in a wall to change it.`),
+    row('W', 'Width of the next one', 'width', 0.3, 3.7), row('H', 'Height of the next one', 'height', 0.3, 3),
+    ...(kind === 'window' ? [row('Sill', 'Bottom edge of the next one above the floor', 'sill', 0, 2)] : []));
+}
 
 // ---------- More people: download any other Rocketbox character into this browser ----------
 const installed = new Set<string>();
@@ -1088,6 +1146,7 @@ const numField = (label: string, value: number, step = 0.1, min = 0.1) => {
   return { lab, inp };
 };
 const rw = numField('W ft', 16, 0.5, 2), rd = numField('D ft', 13, 0.5, 2), rh = numField('Wall H ft', 9, 0.5, 2);
+withSlider(rw.inp, 2, 60, 0.5); withSlider(rd.inp, 2, 60, 0.5); withSlider(rh.inp, 2, 20, 0.5);
 const roomBtn = el('button', 'Add room');
 roomBtn.addEventListener('click', () => {
   const w = fromFt(Math.max(2, Number(rw.inp.value) || 16)), d = fromFt(Math.max(2, Number(rd.inp.value) || 13));
@@ -1379,15 +1438,10 @@ function renderInspector() {
   const key = sel ? `${sel.type}:${sel.id}:${s.project.walls.length}:${s.project.customPoses.length}` : '';
   if (!sel || (sel.type === 'figure') !== (s.mode === 'cast') || s.mode === 'camera') { inspector.style.display = 'none'; inspectorFor = ''; return; }
   inspector.style.display = 'flex';
-  const sig = key + ':' + s.project.lights.length + ':' + (sel.type === 'light' ? JSON.stringify(s.project.lights.find((x) => x.id === sel.id)) : '') + ':' + s.project.openings.length + ':' + (sel.type === 'figure' ? s.project.figures.find((f) => f.id === sel.id)?.preset : '') + ':' + (sel.type === 'prop' ? JSON.stringify(s.project.props.find((x) => x.id === sel.id)) + JSON.stringify(s.project.models.map((m) => [m.mount, m.snapWall])) + modelSizes.size : '') + (sel.type === 'figure' ? JSON.stringify(s.project.figures.find((f) => f.id === sel.id)?.pos) + (s.project.figures.find((f) => f.id === sel.id)?.y ?? 0) : '');
+  const sig = key + (sel.type === 'opening' ? JSON.stringify(s.project.openings.find((x) => x.id === sel.id)) : '') + ':' + s.project.lights.length + ':' + (sel.type === 'light' ? JSON.stringify(s.project.lights.find((x) => x.id === sel.id)) : '') + ':' + s.project.openings.length + ':' + (sel.type === 'figure' ? s.project.figures.find((f) => f.id === sel.id)?.preset : '') + ':' + (sel.type === 'prop' ? JSON.stringify(s.project.props.find((x) => x.id === sel.id)) + JSON.stringify(s.project.models.map((m) => [m.mount, m.snapWall])) + modelSizes.size : '') + (sel.type === 'figure' ? JSON.stringify(s.project.figures.find((f) => f.id === sel.id)?.pos) + (s.project.figures.find((f) => f.id === sel.id)?.y ?? 0) : '');
   if (inspectorFor === sig) return;
   inspectorFor = sig;
   inspector.replaceChildren();
-  const field = (label: string, v: number, onChange: (n: number) => void) => {
-    const f = numField(label, ftValue(v), 0.25, 0.05);
-    f.inp.addEventListener('change', () => { const n = Number(f.inp.value); if (n > 0) onChange(fromFt(n)); });
-    inspector.append(f.lab);
-  };
   /** A position: a slider for placing by eye (the model follows as you drag) and a box for exact feet. */
   const posField = (axis: 'x' | 'y' | 'z', v: number, onChange: (n: number) => void) => {
     const lab = el('label', `${axis.toUpperCase()} ft `, { className: 'pos-row', title: 'Moves the whole model; rotation and pose are unchanged' });
@@ -1412,8 +1466,14 @@ function renderInspector() {
   if (sel.type === 'wall') {
     const w = s.project.walls.find((x) => x.id === sel.id); if (!w) return;
     inspector.append(el('span', `Wall · length ${fmtFt(wallLength(w))}`));
-    field('Height ft', w.height, (n) => edit((pr) => ({ ...pr, walls: pr.walls.map((x) => (x.id === w.id ? { ...x, height: n } : x)) })));
-    field('Thick ft', w.thickness, (n) => edit((pr) => ({ ...pr, walls: pr.walls.map((x) => (x.id === w.id ? { ...x, thickness: n } : x)) })));
+    const wallRow = (label: string, title: string, key: 'height' | 'thickness', min: number, max: number) => {
+      const patched = (m: number) => s.project.walls.map((x) => (x.id === w.id ? { ...x, [key]: Math.max(min, m) } : x));
+      inspector.append(lengthRow(label, title, w[key], min, max,
+        (m) => { rebuildScene({ ...s.project, walls: patched(m) }); updateHighlight(); },
+        (m) => edit((pr) => ({ ...pr, walls: patched(m) }))));
+    };
+    wallRow('Height', 'Wall height', 'height', fromFt(1), fromFt(20));
+    wallRow('Thick', 'Wall thickness', 'thickness', fromFt(0.1), fromFt(3));
   } else if (sel.type === 'figure') {
     const f = s.project.figures.find((x) => x.id === sel.id); if (!f) return;
     const slider = (label: string, v: number, min: number, max: number, step: number, fmt: (n: number) => string, on: (n: number) => void) => {
@@ -1515,10 +1575,21 @@ function renderInspector() {
   } else if (sel.type === 'opening') {
     const o = s.project.openings.find((x) => x.id === sel.id); if (!o) return;
     inspector.append(el('span', o.kind === 'door' ? 'Door' : 'Window'));
-    const set = (patch: Partial<typeof o>) => edit((pr) => ({ ...pr, openings: pr.openings.map((x) => (x.id === o.id ? { ...x, ...patch } : x)) }));
-    field('W ft', o.width, (n) => set({ width: n }));
-    field('H ft', o.height, (n) => set({ height: n }));
-    field('Sill ft', o.sill, (n) => set({ sill: n }));
+    const set = (patch: Partial<Opening>) => edit((pr) => ({ ...pr, openings: pr.openings.map((x) => (x.id === o.id ? { ...x, ...patch } : x)) }));
+    const w = s.project.walls.find((x) => x.id === o.wallId); if (!w) return;
+    const len = wallLength(w);
+    const fitted = (patch: Partial<Opening>) => fitOpening(o, patch, len, w.height, s.project.openings);
+    const row = (label: string, title: string, value: number, min: number, max: number, patch: (m: number) => Partial<Opening>) =>
+      inspector.append(lengthRow(label, title, value, min, max, (m) => {
+        // show it in the wall while the slider moves; saved when it is let go
+        const next = fitted(patch(m));
+        rebuildScene({ ...s.project, openings: s.project.openings.map((x) => (x.id === o.id ? next : x)) });
+        updateHighlight();
+      }, (m) => { const { width, height, sill, t } = fitted(patch(m)); set({ width, height, sill, t }); }));
+    row('W', 'Width', o.width, 0.3, len - 0.1, (m) => ({ width: m }));
+    row('H', 'Height', o.height, 0.3, w.height - 0.02, (m) => ({ height: m }));
+    row('Sill', 'Height of the bottom edge above the floor', o.sill, 0, w.height - 0.32, (m) => ({ sill: m }));
+    row('Along', 'Distance along the wall to its near edge', o.t - o.width / 2, 0, len - o.width, (m) => ({ t: m + o.width / 2 }));
   } else {
     const p = s.project.props.find((x) => x.id === sel.id); if (!p) return;
     const entry = catalogEntry(p.kind);
@@ -1632,7 +1703,8 @@ function syncUi() {
   cutBtn.classList.toggle('active', s.cutaway);
   tools.style.display = s.mode === 'build' ? '' : 'none';
   roomCard.style.display = viewCard.style.display = s.mode === 'build' ? '' : 'none';
-  toolCard.style.display = s.mode === 'build' && (s.tool === 'prop' || s.tool === 'light') ? '' : 'none';
+  toolCard.style.display = s.mode === 'build' && (s.tool === 'prop' || s.tool === 'light' || s.tool === 'door' || s.tool === 'window') ? '' : 'none';
+  syncOpeningSize(s.mode === 'build' ? s.tool : '');
   castCard.style.display = s.mode === 'cast' && s.selection?.type !== 'figure' ? '' : 'none';
   (document.getElementById('undo') as HTMLButtonElement).disabled = !s.past.length;
   (document.getElementById('redo') as HTMLButtonElement).disabled = !s.future.length;
@@ -1679,6 +1751,7 @@ let scanParts: ScanPart[] = [];
 let scanPartsKey = '';
 let scanInfo = { walls: 0, floor: false, ceiling: false, ceilingM: null as number | null, shellTris: 0, objectTris: 0 };
 let scanWallRuns: { a: Vec2; b: Vec2 }[] = []; // detected walls, in the scan group's own units
+let scanFloor = 0; // the detected floor's height, same units; the lowest point when none was found
 
 /** Clip the scan in the editing views; the camera's own view always sees it whole. */
 function setScanClip(on: boolean) {
@@ -1776,7 +1849,7 @@ function buildScanParts(scale: number, separate: boolean) {
   scanRoom = null;
   for (const p of scanParts) if (p.mesh.geometry !== p.mesh.userData.srcGeo) p.mesh.geometry.dispose();
   scanGroup.clear(); scanParts = [];
-  scanInfo = { walls: 0, floor: false, ceiling: false, ceilingM: null, shellTris: 0, objectTris: 0 }; scanWallRuns = [];
+  scanInfo = { walls: 0, floor: false, ceiling: false, ceilingM: null, shellTris: 0, objectTris: 0 }; scanWallRuns = []; scanFloor = 0;
   const counts = scanSrc.map((x) => triCountOf(x.geo));
   const total = counts.reduce((a, b) => a + b, 0);
   const top = counts.indexOf(Math.max(...counts, 0));
@@ -1799,6 +1872,7 @@ function buildScanParts(scale: number, separate: boolean) {
     const seg = segmentRoom(geo.attributes.position.array, idx, scale);
     scanInfo.ceilingM = seg.ceilingY;
     scanWallRuns = seg.walls.map((w) => ({ a: [w.a[0] / scale, w.a[1] / scale] as Vec2, b: [w.b[0] / scale, w.b[1] / scale] as Vec2 }));
+    scanFloor = seg.floorY === null ? 0 : seg.floorY / scale;
     scanInfo.walls = seg.walls.length; scanInfo.floor = seg.floorY !== null; scanInfo.ceiling = seg.ceilingY !== null;
     const buckets = new Map<number, number[]>();
     for (let t = 0; t < seg.labels.length; t++) {
@@ -1928,7 +2002,8 @@ async function syncScan(p: Project) {
     buildScanParts(scale, sep); scanPartsKey = `${scale}:${sep}:${scanReady}`;
     // With a detected ceiling the shell cuts itself away, so no manual clip. Otherwise cut just below the top.
     const clipY = scanInfo.ceiling ? 0 : Math.round(scanSize.y * scale * 0.92 * 100) / 100;
-    store.getState().commit((pr) => (pr.scan ? { ...pr, scan: { ...pr.scan, scale, clipY, opacity: 1 } } : pr));
+    const square = alignScan(scanWallRuns, scanFloor, scale, now, store.getState().project.gridStep);
+    store.getState().commit((pr) => (pr.scan ? { ...pr, scan: { ...pr.scan, ...square, scale, clipY, opacity: 1 } } : pr));
     return;
   }
   if (scanReady !== scanKey) return;
@@ -1968,24 +2043,30 @@ function syncScanPanel() {
   scanPanelSig = sig;
   scanPanel.replaceChildren();
   if (!sc) return;
-  const num = (label: string, v: number, step: number, on: (n: number) => void, min?: number, advanced = false) => {
+  const num = (label: string, v: number, range: [number, number, number], step: number, on: (n: number) => void, min?: number, advanced = false) => {
     const lab = el('label', label + ' ');
     if (advanced) adv(lab);
     const i = el('input', '', { type: 'number', step: String(step), value: String(Math.round(v * 1000) / 1000) });
     if (min !== undefined) i.min = String(min);
     i.addEventListener('change', () => { const n = Number(i.value); if (Number.isFinite(n)) on(n); });
     lab.append(i); scanPanel.append(lab);
+    withSlider(i, ...range);
   };
   const patch = (d: Partial<RoomScan>) => store.getState().commit((pr) => (pr.scan ? { ...pr, scan: { ...pr.scan, ...d } } : pr));
   scanPanel.append(el('b', `Room scan: ${sc.name}`));
   const long = Math.max(scanSize.x, scanSize.y, scanSize.z) * sc.scale;
-  num('Longest side (ft)', ftValue(long), 0.25, (n) => { if (n > 0) patch({ scale: rescaleToLength(sc.scale, long, fromFt(n)) }); }, 0.1);
-  num('Scale (ft/unit)', ftValue(sc.scale), 0.001, (n) => { if (n > 0) patch({ scale: fromFt(n) }); }, 0.0001, true);
-  num('Rotate °', sc.rotY, 5, (n) => patch({ rotY: n }));
-  num('Shift x (ft)', ftValue(sc.offset[0]), 0.25, (n) => patch({ offset: [fromFt(n), sc.offset[1], sc.offset[2]] }), undefined, true);
-  num('Shift z (ft)', ftValue(sc.offset[2]), 0.25, (n) => patch({ offset: [sc.offset[0], sc.offset[1], fromFt(n)] }), undefined, true);
-  num('Hide above (ft, 0 = off)', ftValue(sc.clipY ?? 0), 0.25, (n) => patch({ clipY: Math.max(0, fromFt(n)) }), 0);
-  num('Floor height (ft)', ftValue(sc.offset[1]), 0.05, (n) => patch({ offset: [sc.offset[0], fromFt(n), sc.offset[2]] }), undefined, true);
+  // resize about the world's origin, so that a floor at level 0 and walls on the grid stay put
+  const resize = (scale: number) => patch({ scale, offset: sc.offset.map((v) => (v * scale) / sc.scale) as RoomScan['offset'] });
+  num('Longest side (ft)', ftValue(long), [1, 100, 0.25], 0.25, (n) => { if (n > 0) resize(rescaleToLength(sc.scale, long, fromFt(n))); }, 0.1);
+  num('Scale (ft/unit)', ftValue(sc.scale), [0.01, ftValue(sc.scale) * 3, 0.01], 0.001, (n) => { if (n > 0) resize(fromFt(n)); }, 0.0001, true);
+  num('Rotate °', sc.rotY, [-180, 180, 1], 5, (n) => patch({ rotY: n }));
+  num('Shift x (ft)', ftValue(sc.offset[0]), [-50, 50, 0.1], 0.25, (n) => patch({ offset: [fromFt(n), sc.offset[1], sc.offset[2]] }), undefined, true);
+  num('Shift z (ft)', ftValue(sc.offset[2]), [-50, 50, 0.1], 0.25, (n) => patch({ offset: [sc.offset[0], sc.offset[1], fromFt(n)] }), undefined, true);
+  num('Hide above (ft, 0 = off)', ftValue(sc.clipY ?? 0), [0, 20, 0.1], 0.25, (n) => patch({ clipY: Math.max(0, fromFt(n)) }), 0);
+  num('Floor height (ft)', ftValue(sc.offset[1]), [-10, 10, 0.05], 0.05, (n) => patch({ offset: [sc.offset[0], fromFt(n), sc.offset[2]] }), undefined, true);
+  const align = el('button', 'Align to grid and floor', { title: 'Turns the walls to run along the grid and puts the scanned floor at level 0' });
+  align.onclick = () => patch(alignScan(scanWallRuns, scanFloor, sc.scale, sc, store.getState().project.gridStep));
+  scanPanel.append(align);
   scanPanel.append(el('small', scanInfo.walls || scanInfo.floor ? `Found ${scanInfo.walls} wall${scanInfo.walls === 1 ? '' : 's'}${scanInfo.floor ? ', floor' : ''}${scanInfo.ceiling ? ', ceiling' : ''}. ${sc.hideObjects ? ' Objects are removed.' : ' Furniture and clutter stay solid.'}` : 'No walls detected: treated as one solid object.'));
   if (scanInfo.walls > 0) {
     const strip = el('button', sc.hideObjects ? 'Put objects back' : 'Remove objects, keep walls');
@@ -2569,6 +2650,18 @@ function camSlider(label: string, min: number, max: number, step: number, key: '
   camSync.push(() => { const v = String(show(store.getState().project.camera[key])); r.value = v; if (document.activeElement !== out) out.value = v; });
 }
 camSlider('Focal', 10, 300, 1, 'focal', 'mm');
+for (const [i, label] of [[0, 'X'], [1, 'Z']] as const) {
+  const row = el('label', label + ' ');
+  const r = el('input', '', { type: 'range', min: '-50', max: '50', step: '0.1', ariaLabel: `Camera ${label} position` });
+  const out = el('input', '', { type: 'number', step: '0.25' });
+  const move = (feet: number, live: boolean) => { const pos: Vec2 = [...store.getState().project.camera.pos]; pos[i] = fromFt(feet); setRig({ pos }, live); };
+  r.addEventListener('input', () => { out.value = r.value; move(Number(r.value), true); });
+  r.addEventListener('change', () => { if (camBefore) { store.getState().commitFrom(camBefore); camBefore = null; } });
+  out.addEventListener('change', () => { const n = Number(out.value); if (out.value !== '' && Number.isFinite(n)) move(n, false); });
+  row.append(r, out, el('span', 'ft'));
+  camPanel.append(row);
+  camSync.push(() => { const v = String(Math.round(ftValue(store.getState().project.camera.pos[i]) * 100) / 100); r.value = v; if (document.activeElement !== out) out.value = v; });
+}
 const primes = el('div'); primes.className = 'primes';
 let primesFor = '';
 const drawPrimes = () => {

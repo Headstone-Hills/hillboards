@@ -42,3 +42,24 @@ export const OPENING_DEFAULTS = {
   door: { width: 0.9144, height: 2.032, sill: 0 }, // 3′ × 6′ 8″
   window: { width: 1.2192, height: 1.2192, sill: 0.9144 }, // 4′ × 4′, sill 3′
 } as const;
+
+export const MIN_OPENING = 0.3;
+
+/**
+ * Apply a size or position change to a door or window, keeping it inside its wall and clear of its neighbours.
+ * It cannot slide past a neighbour; a taller window lowers its sill only if the wall runs out.
+ */
+export function fitOpening(o: Opening, patch: Partial<Opening>, wallLen: number, wallHeight: number, openings: Opening[], margin = 0.05): Opening {
+  const next = { ...o, ...patch };
+  let lo = margin, hi = wallLen - margin;
+  for (const n of openings) {
+    if (n.wallId !== o.wallId || n.id === o.id) continue;
+    if (n.t < o.t) lo = Math.max(lo, n.t + n.width / 2); else hi = Math.min(hi, n.t - n.width / 2);
+  }
+  const width = Math.min(Math.max(next.width, MIN_OPENING), Math.max(hi - lo, 0));
+  const t = Math.max(lo + width / 2, Math.min(hi - width / 2, next.t));
+  const top = wallHeight - 0.02;
+  const height = Math.min(Math.max(next.height, MIN_OPENING), top);
+  const sill = Math.max(0, Math.min(next.sill, top - height));
+  return { ...next, width, t, height, sill };
+}

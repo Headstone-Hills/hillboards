@@ -291,3 +291,13 @@ body.touch #pip-toggle { display: none; }
 #furniture-panel [hidden] { display: none !important; }
 #furniture-panel .none { opacity: .7; margin: 8px 2px; }
 #furniture-panel.pulling { opacity: 0; pointer-events: none; } /* a piece is on its way out: show the floor under it */
+
+#opening-size { display: flex; flex-direction: column; gap: 8px; }
+#opening-size small { opacity: .7; }
+#side .len-row { display: flex; align-items: center; gap: 8px; }
+#side .len-row input[type=range] { flex: 1; min-width: 0; }
+#side .len-row input[type=number] { width: 72px; }
+
+label.len-row { display: flex; align-items: center; gap: 8px; }
+label.len-row input[type=range] { flex: 1; min-width: 60px; }
+label.len-row input[type=number] { width: 72px; flex: none; }
