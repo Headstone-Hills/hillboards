@@ -272,3 +272,8 @@ body.phone:not(.landscape) #furniture-panel { max-height: 44%; }
 body.phone:not(.landscape) #furniture-panel .grid { display: flex; overflow-x: auto; }
 body.phone:not(.landscape) #furniture-panel .grid button { flex: 0 0 108px; touch-action: pan-x; }
 body.phone:not(.landscape) #furniture-panel .grid img { width: 80px; height: 60px; }
+
+#light-shape, .light-host { display: flex; flex-direction: column; gap: 6px; }
+#light-shape label, .light-host label { display: flex; align-items: center; gap: 8px; }
+#light-shape label[hidden], .light-host label[hidden] { display: none !important; }
+#light-shape input[type=range], .light-host input[type=range] { flex: 1; min-width: 0; }

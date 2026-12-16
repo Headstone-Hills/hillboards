@@ -11,6 +11,7 @@ import { deleteRoom, getRoom, isEmptyProject, listRooms, roomName, saveRoom, uni
 import { CEILING, FLOOR, OBJECT, WALL0, segmentRoom } from './segment.ts';
 import { footprint, medianColour } from './scanpatch.ts';
 import { pickFile, readDataUrl } from './pickfile.ts';
+import { MIN_TILT, aimAngles, aimPoint } from './lightaim.ts';
 import { bindPointer, watchLayout } from './touch.ts';
 import { guessScanScale, rescaleToLength, scanFormatOf } from './scan.ts';
 import { USDLoader } from 'three/examples/jsm/loaders/USDLoader.js';
@@ -655,9 +656,30 @@ function updateFigure(id: string, patch: Partial<Figure>) {
 
 // ---------- Light placement, dragging and controls ----------
 const KELVIN_DEFAULT = { point: 3200, spot: 3200, directional: 5600 };
+const LIGHT_KINDS: [LightKind, string][] = [['point', 'All directions (bulb)'], ['spot', 'Aimed (spot)'], ['directional', 'Sun / window']];
+/** Width and softness chosen for the next light to be added (half-angle in degrees; 0 hard .. 1 soft). */
+const nextLight = { angle: 32, softness: 0.35 };
+const softWord = (n: number) => (n <= 0.15 ? 'hard' : n >= 0.7 ? 'soft' : 'medium');
+/** The two sliders that shape a light: how wide its beam is (aimed lights only) and how hard its edges are. */
+function shapeSliders(host: HTMLElement, kind: () => LightKind, value: { angle: number; softness: number }, set: (patch: { angle?: number; softness?: number }) => void) {
+  const row = (label: string, v: number, min: number, max: number, step: number, fmt: (n: number) => string, on: (n: number) => void) => {
+    const lab = el('label', label + ' ');
+    const r = el('input', '', { type: 'range', min: String(min), max: String(max), step: String(step), value: String(v) });
+    const out = el('span', fmt(v));
+    r.addEventListener('input', () => { out.textContent = fmt(Number(r.value)); });
+    r.addEventListener('change', () => on(Number(r.value)));
+    lab.append(r, out);
+    host.append(lab);
+    return lab;
+  };
+  const width = row('Beam width', value.angle * 2, 10, 150, 2, (n) => `${n}°`, (n) => set({ angle: n / 2 }));
+  width.hidden = kind() !== 'spot';
+  row('Hard ↔ soft', value.softness, 0, 1, 0.05, softWord, (n) => set({ softness: n }));
+  return width;
+}
 function newLight(kind: LightKind, pos: Vec2): SceneLight {
   return {
-    id: crypto.randomUUID(), kind, pos, height: kind === 'point' ? 2.4 : kind === 'spot' ? 2.6 : 3, intensity: 1, kelvin: KELVIN_DEFAULT[kind], angle: 32,
+    id: crypto.randomUUID(), kind, pos, height: kind === 'point' ? 2.4 : kind === 'spot' ? 2.6 : 3, intensity: 1, kelvin: KELVIN_DEFAULT[kind], angle: nextLight.angle, softness: nextLight.softness,
     aim: kind === 'point' ? [pos[0], pos[1]] : kind === 'spot' ? [pos[0] + 0.01, pos[1] + 1.5] : [pos[0] + 2, pos[1] + 2],
   };
 }
@@ -701,14 +723,43 @@ function buildLightControls(host: HTMLElement, l: SceneLight) {
     lab.append(r, out);
     host.append(lab);
   };
-  host.append(el('span', { point: 'Point light', spot: 'Spot light', directional: 'Sun / window' }[l.kind]));
+  host.append(el('span', { point: 'Light in all directions', spot: 'Aimed light', directional: 'Sun / window' }[l.kind]));
+  const kindRow = el('label', 'Direction ');
+  const kindSel = el('select');
+  for (const [v, t] of LIGHT_KINDS) kindSel.append(el('option', t, { value: v }));
+  kindSel.value = l.kind;
+  kindSel.addEventListener('change', () => {
+    const kind = kindSel.value as LightKind;
+    // a bulb has nowhere it points yet: give it somewhere to look when it becomes an aimed one
+    const aim: Vec2 = l.kind === 'point' && kind !== 'point' ? aimPoint(l.pos, l.height, 0, 55) : l.aim;
+    updateLight(l.id, { kind, aim });
+  });
+  kindRow.append(kindSel); host.append(kindRow);
+  shapeSliders(host, () => l.kind, { angle: l.angle, softness: l.softness ?? 0.35 }, (patch) => updateLight(l.id, patch));
+  if (l.kind !== 'point') {
+    const at = aimAngles(l.pos, l.height, l.aim);
+    const aimRow = (label: string, v: number, min: number, max: number, on: (n: number) => Vec2) => {
+      const lab = el('label', label + ' ');
+      const r = el('input', '', { type: 'range', min: String(min), max: String(max), step: '1', value: String(Math.round(v)) });
+      const out = el('span', `${Math.round(v)}°`);
+      r.addEventListener('input', () => { out.textContent = `${r.value}°`; });
+      r.addEventListener('change', () => updateLight(l.id, { aim: on(Number(r.value)) }));
+      lab.append(r, out); host.append(lab);
+    };
+    aimRow('Point toward', at.turn, 0, 359, (n) => aimPoint(l.pos, l.height, n, at.tilt));
+    aimRow('Tilt down', at.tilt, MIN_TILT, 90, (n) => aimPoint(l.pos, l.height, at.turn, n));
+  }
+  if (!lookOf().shadows) {
+    const b = el('button', 'Turn on shadows to see hard or soft edges');
+    b.onclick = () => { const keep = store.getState().selection; store.getState().commit((pr) => ({ ...pr, look: { ...pr.look, shadows: true } })); store.getState().select(keep); inspectorFor = ''; lightHostFor = ''; renderInspector(); };
+    host.append(b);
+  }
   slider('Brightness', l.intensity, 0, 10, 0.1, (n) => n.toFixed(1), 'intensity');
   slider('Colour', l.kelvin, 2000, 10000, 100, (n) => `${n} K ${n < 4500 ? 'warm' : n > 6500 ? 'cool' : 'neutral'}`, 'kelvin');
   const sw = el('span', '', { className: 'swatch' });
   sw.style.background = `#${lightColor(l.kelvin).getHexString()}`;
   host.append(sw);
   slider('Height', l.height, 0.3, 8, 0.1, (n) => fmtFt(n), 'height');
-  if (l.kind === 'spot') slider('Cone', l.angle, 5, 70, 1, (n) => `${n}°`, 'angle');
   const del = el('button', 'Delete light');
   del.onclick = () => { store.getState().commit((pr) => ({ ...pr, lights: pr.lights.filter((x) => x.id !== l.id) })); };
   host.append(del);
@@ -777,8 +828,10 @@ const propSel = el('select');
 propSel.addEventListener('change', () => store.getState().setTool('prop', propSel.value));
 let lightKind: LightKind = 'point';
 const lightSel = el('select');
-for (const [v, t] of [['point', 'Point'], ['spot', 'Spot'], ['directional', 'Sun / window']]) lightSel.append(el('option', t, { value: v }));
-lightSel.addEventListener('change', () => { lightKind = lightSel.value as LightKind; });
+for (const [v, t] of LIGHT_KINDS) lightSel.append(el('option', t, { value: v }));
+const lightShape = el('div', '', { id: 'light-shape' });
+const widthRow = shapeSliders(lightShape, () => lightKind, nextLight, (patch) => Object.assign(nextLight, patch));
+lightSel.addEventListener('change', () => { lightKind = lightSel.value as LightKind; widthRow.hidden = lightKind !== 'spot'; });
 const importBtn = el('button', 'Import model', { title: 'Import your own 3D model (GLB)' });
 iconButton(importBtn, 'import');
 importBtn.addEventListener('click', () => pickFile('.glb,.gltf', async (f) => {
@@ -789,7 +842,7 @@ importBtn.addEventListener('click', () => pickFile('.glb,.gltf', async (f) => {
     store.getState().setTool('prop', `model:${id}`);
   } catch { toast(`Could not read ${f.name}. Check that it has finished downloading to this computer.`, { error: true }); }
 }));
-adv(lightSel); adv(importBtn);
+adv(importBtn);
 tools.append(importBtn);
 /** The right-hand panel: what is selected first, then options for the current stage. */
 const side = document.getElementById('side')!;
@@ -800,8 +853,8 @@ const card = (title: string, id: string) => {
   return c as HTMLElement;
 };
 const toolCard = card('Tool options', 'tool-card');
-propSel.setAttribute('aria-label', 'Model to place'); lightSel.setAttribute('aria-label', 'Light type');
-toolCard.append(propSel, lightSel);
+propSel.setAttribute('aria-label', 'Model to place'); lightSel.setAttribute('aria-label', 'Light direction');
+toolCard.append(propSel, lightSel, lightShape);
 
 // ---------- More people: download any other Rocketbox character into this browser ----------
 const installed = new Set<string>();
@@ -1505,7 +1558,7 @@ function syncUi() {
   if (propSel.options.length !== opts.length) propSel.replaceChildren(...opts.map(([v, l]) => el('option', l, { value: v })));
   propSel.value = s.propKind;
   propSel.style.display = s.tool === 'prop' ? '' : 'none';
-  lightSel.style.display = s.tool === 'light' ? '' : 'none';
+  lightSel.style.display = lightShape.style.display = s.tool === 'light' ? '' : 'none';
   if (s.mode !== 'build') hideGhosts();
   if (s.mode === 'cast') status.textContent = castAdd ? `Click the floor to place a ${castAdd === 'male' ? 'man' : castAdd === 'female' ? 'woman' : 'child'} · Esc cancels` : 'Click a person to select · drag to move · R turns · drag empty space to turn the view';
   else if (s.mode === 'camera') status.textContent = 'Drag the camera or its aim dot in the top-down view · ⤢ swaps panels';
@@ -1887,7 +1940,7 @@ function setShadows(on: boolean) {
   if (on === shadowsApplied && renderer.shadowMap.enabled === on) return;
   shadowsApplied = on;
   renderer.shadowMap.enabled = on;
-  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.shadowMap.type = THREE.PCFShadowMap; // the kind whose blur radius is adjustable
   userLights.traverse((o) => { if ((o as THREE.Light).isLight && 'castShadow' in o) (o as THREE.Light).castShadow = on; });
   scene.traverse((o) => { const m = (o as THREE.Mesh).material; if (m) (Array.isArray(m) ? m : [m]).forEach((x) => { x.needsUpdate = true; }); });
 }
@@ -1914,7 +1967,7 @@ function rebuildLights(p: Project) {
       light = new THREE.PointLight(col, BASE.point * l.intensity, 0, 2);
       light.position.set(l.pos[0], l.height, l.pos[1]);
     } else if (l.kind === 'spot') {
-      const sp = new THREE.SpotLight(col, BASE.spot * l.intensity, 0, (l.angle * Math.PI) / 180, 0.35, 2);
+      const sp = new THREE.SpotLight(col, BASE.spot * l.intensity, 0, (l.angle * Math.PI) / 180, l.softness ?? 0.35, 2);
       sp.position.set(l.pos[0], l.height, l.pos[1]);
       sp.target.position.copy(aim);
       userLights.add(sp.target);
@@ -1933,6 +1986,7 @@ function rebuildLights(p: Project) {
     const caster = light as THREE.PointLight | THREE.SpotLight | THREE.DirectionalLight;
     caster.castShadow = shadowsWanted();
     caster.shadow.mapSize.set(1024, 1024);
+    caster.shadow.radius = 1 + (l.softness ?? 0.35) * 14; // blur of the shadow's edge
     caster.shadow.bias = -0.0004;
     caster.shadow.normalBias = 0.03;
     userLights.add(light);
@@ -2504,8 +2558,11 @@ camSync.push(() => {
   exposureOut.textContent = `Exposure ${st >= 0 ? '+' : ''}${st.toFixed(1)} stops (×${exposureGain(lookOf()).toFixed(2)}) vs f/4, 1/50, ISO 800`;
 });
 camPanel.append(el('div', 'Lights', { className: 'sec' }));
+const camShape = el('div', '', { className: 'light-host' });
+shapeSliders(camShape, () => 'spot', nextLight, (patch) => Object.assign(nextLight, patch));
+camPanel.append(el('small', 'For the next light you add (width applies to aimed lights):'), camShape);
 const addRow = el('div'); addRow.className = 'primes';
-for (const [k, t] of [['point', '+ Point'], ['spot', '+ Spot'], ['directional', '+ Sun / window']] as [LightKind, string][]) {
+for (const [k, t] of [['point', '+ All directions'], ['spot', '+ Aimed'], ['directional', '+ Sun / window']] as [LightKind, string][]) {
   const b = el('button', t);
   b.addEventListener('click', () => {
     const rig = store.getState().project.camera, d = panDirection(rig.pan);

@@ -121,6 +121,8 @@ export interface SceneLight {
   kelvin: number;
   /** Spot cone half-angle, degrees. */
   angle: number;
+  /** 0 = hard-edged, 1 = very soft. Missing = 0.35. */
+  softness?: number;
 }
 
 export type FigureType = 'male' | 'female' | 'child';
