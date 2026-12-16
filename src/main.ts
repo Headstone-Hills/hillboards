@@ -12,6 +12,7 @@ import { CEILING, FLOOR, OBJECT, WALL0, segmentRoom } from './segment.ts';
 import { footprint, medianColour } from './scanpatch.ts';
 import { pickFile, readDataUrl } from './pickfile.ts';
 import { turnAbout } from './turn.ts';
+import { matches } from './search.ts';
 import { MIN_TILT, aimAngles, aimPoint } from './lightaim.ts';
 import { bindPointer, watchLayout } from './touch.ts';
 import { guessScanScale, rescaleToLength, scanFormatOf } from './scan.ts';
@@ -506,8 +507,9 @@ function pressTool(e: PointerEvent) {
     if (!pl) return;
     const prop = { id: crypto.randomUUID(), kind, pos: pl.pos, rot: pl.fixedRot ? pl.rot : ghostRot, ...(pl.y ? { y: pl.y } : {}) };
     s.commit((pr) => ({ ...pr, props: [...pr.props, prop] }));
-    // By touch, one tap places one piece and leaves it ready to drag.
-    if (e.pointerType === 'touch') { s.setTool('select'); s.select({ type: 'prop', id: prop.id }); }
+    // One click places one piece and leaves it selected, ready to move or resize.
+    s.setTool('select');
+    s.select({ type: 'prop', id: prop.id });
   } else if (s.tool === 'light' && raw) {
     const l = newLight(lightKind, snapped(raw));
     s.commit((pr) => ({ ...pr, lights: [...pr.lights, l] }));
@@ -559,6 +561,7 @@ function nextCharacter(type: FigureType): string {
 function placeFigure(type: FigureType, pos: Vec2) {
   const f = newFigure(type, pos);
   store.getState().commit((pr) => ({ ...pr, figures: [...pr.figures, f] }));
+  setCastAdd(null); // one click, one person
   store.getState().select({ type: 'figure', id: f.id });
 }
 function setCastAdd(t: FigureType | null) {
@@ -642,7 +645,7 @@ canvas.addEventListener('dragover', (e) => {
 canvas.addEventListener('drop', (e) => {
   e.preventDefault();
   const kind = e.dataTransfer?.getData('text/previs-prop');
-  if (kind && store.getState().mode === 'build') { dropProp(e, kind); return; }
+  if (kind && store.getState().mode === 'build') { dropProp(e, kind); showFurniture(false); return; }
   const type = e.dataTransfer?.getData('text/previs-figure') as FigureType;
   if (!type || store.getState().mode !== 'cast') return;
   const raw = groundPoint(e as unknown as PointerEvent);
@@ -1009,6 +1012,22 @@ function buildFurniturePanel() {
   head.append(el('span', 'Furniture'), el('small', document.body.classList.contains('touch') ? 'Drag a piece into the room, or tap it and then tap the floor. It sits against walls or the ceiling by itself.' : 'Drag a piece into the room, or click it and then click the floor. It sits against walls or the ceiling by itself.'));
   furnPanel.append(head);
   head.prepend(closeButton(() => furnBtn.click()));
+  const search = el('input', '', { type: 'search', id: 'furniture-search', placeholder: 'Search furniture', ariaLabel: 'Search furniture' });
+  const none = el('p', 'Nothing matches. Try a shorter word.', { className: 'none', hidden: true });
+  furnPanel.append(search, none);
+  search.addEventListener('input', () => {
+    let found = 0;
+    for (const sec of (furnPanel as HTMLElement).querySelectorAll<HTMLElement>('.cat')) {
+      let shown = 0;
+      for (const card of sec.querySelectorAll<HTMLElement>('.grid button')) {
+        card.hidden = !matches(search.value, card.dataset.words!);
+        if (!card.hidden) shown++;
+      }
+      sec.hidden = !shown;
+      found += shown;
+    }
+    none.hidden = found > 0;
+  });
   const cats: Category[] = ['Living', 'Bedroom', 'Kitchen', 'Bathroom', 'Office', 'Decor & small', 'Wall & ceiling'];
   for (const cat of cats) {
     const items = CATALOG.filter((c) => c.category === cat);
@@ -1020,6 +1039,7 @@ function buildFurniturePanel() {
       const n = naturalSize(c.key);
       const card = el('button', '', { draggable: true, title: `${c.label} · ${n.map(fmtFt).join(' × ')}` });
       card.dataset.key = c.key;
+      card.dataset.words = `${c.label} ${cat} ${c.mount}`;
       const img = el('img', '', { alt: '' }); thumbInto(c.key, img);
       card.append(img, el('span', c.label), el('small', c.mount === 'wall' ? 'wall' : c.mount === 'ceiling' ? 'ceiling' : 'floor'));
       card.addEventListener('click', () => {
@@ -1034,8 +1054,9 @@ function buildFurniturePanel() {
         e.dataTransfer?.setData('text/previs-prop', c.key);
         dragKind = c.key;
         store.getState().setTool('prop', c.key);
+        setTimeout(() => furnPanel.classList.add('pulling')); // out of the way, once the browser has its drag picture
       });
-      card.addEventListener('dragend', () => { dragKind = ''; });
+      card.addEventListener('dragend', () => { dragKind = ''; furnPanel.classList.remove('pulling'); });
       grid.append(card);
     }
     sec.append(grid);
@@ -1044,6 +1065,8 @@ function buildFurniturePanel() {
 }
 function showFurniture(on: boolean) {
   if (on && !furnBuilt) buildFurniturePanel();
+  // Select, so that the click that closes the menu draws nothing. Not if already there: that would drop the selection.
+  if (on && store.getState().tool !== 'select') store.getState().setTool('select');
   furnPanel.style.display = on ? '' : 'none';
   furnBtn.classList.toggle('active', on);
 }
@@ -1051,6 +1074,11 @@ furnBtn.addEventListener('click', () => showFurniture(furnPanel.style.display ==
 iconButton(furnBtn, 'furniture');
 furnBtn.title = 'Furniture and fixtures to drag into the room';
 tools.insertBefore(furnBtn, importBtn);
+// A press anywhere else puts the catalog away (and still does whatever it was for).
+window.addEventListener('pointerdown', (e) => {
+  const t = e.target as Node;
+  if (furnPanel.style.display !== 'none' && !furnPanel.contains(t) && !furnBtn.contains(t)) showFurniture(false);
+}, true);
 
 // Room generator + wall height, in metres
 const numField = (label: string, value: number, step = 0.1, min = 0.1) => {
@@ -1503,7 +1531,24 @@ function renderInspector() {
     const nat = naturalOf(p.kind);
     if (nat) {
       const sz = p.size ?? nat;
-      (['W', 'H', 'D'] as const).forEach((lab, i) => field(`${lab} ft`, sz[i], (n) => { const next: Size3 = [...sz]; next[i] = Math.max(0.02, n); patchProp({ size: next }); }));
+      (['Width', 'Height', 'Depth'] as const).forEach((label, i) => {
+        const resized = (feet: number): Size3 => { const next: Size3 = [...sz]; next[i] = Math.max(0.02, fromFt(feet)); return next; };
+        const lab = el('label', `${label[0]} ft `, { className: 'pos-row', title: `${label} of this piece` });
+        // room to triple the piece, and always past whatever it is now
+        const r = el('input', '', { type: 'range', min: '0.1', max: String(Math.ceil(ftValue(Math.max(nat[i] * 3, sz[i] * 1.25, 1)))), step: '0.05', ariaLabel: label });
+        const box = el('input', '', { type: 'number', step: '0.25', min: '0.05' });
+        r.value = box.value = String(Math.round(ftValue(sz[i]) * 100) / 100);
+        r.addEventListener('input', () => {
+          box.value = r.value;
+          const obj = propGroup.children.find((c) => c.userData.pick?.id === p.id);
+          if (obj) applyPropSize(obj, p.kind, resized(Number(r.value)));
+          updateHighlight();
+        });
+        r.addEventListener('change', () => patchProp({ size: resized(Number(r.value)) }));
+        box.addEventListener('change', () => { if (Number(box.value) > 0) patchProp({ size: resized(Number(box.value)) }); });
+        lab.append(r, box);
+        inspector.append(lab);
+      });
       if (p.size) { const rs = el('button', 'Reset size'); rs.onclick = () => patchProp({ size: undefined }); inspector.append(rs); }
     }
     if (model) {

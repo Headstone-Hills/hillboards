@@ -223,7 +223,7 @@ export const store = createStore<State>((set, get) => ({
   mode: 'build',
   snapOn: true,
   cutaway: true,
-  tool: 'wall',
+  tool: 'select',
   propKind: 'table',
   selection: null,
   project: emptyProject(),
