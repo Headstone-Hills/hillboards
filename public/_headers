@@ -1,0 +1,7 @@
+# Read by Netlify and Cloudflare Pages; other hosts ignore it.
+/*
+  X-Content-Type-Options: nosniff
+  X-Frame-Options: DENY
+  Referrer-Policy: no-referrer
+/sw.js
+  Cache-Control: no-cache
