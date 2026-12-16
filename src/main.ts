@@ -1636,7 +1636,8 @@ function applyScanView(mode: 'solid' | 'edit' | 'top' | 'iso', camPos?: THREE.Ve
     m.visible = p.patch ? removed : p.shell || !removed;
     let fade = false;
     if (!p.shell || mode === 'solid') { setScanCut(m, false); continue; }
-    if (p.kind === 'ceiling') { m.visible = mode !== 'edit' || !camPos || camPos.y - scanGroup.position.y <= ceilY * s; continue; }
+    if (p.kind === 'ceiling') { // never over the plan or isometric panels, or when looking down from above
+      m.visible = m.visible && mode === 'edit' && (!camPos || camPos.y - scanGroup.position.y <= ceilY * s); continue; }
     if (p.kind !== 'wall') { setScanCut(m, false); continue; }
     if (mode === 'top') { m.scale.y = 0.04; setScanCut(m, false); continue; }
     if (!cut) { setScanCut(m, false); continue; }
