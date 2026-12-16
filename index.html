@@ -4,15 +4,15 @@
     <meta http-equiv="Content-Security-Policy" content="default-src &#39;self&#39;; script-src &#39;self&#39;; style-src &#39;self&#39; &#39;unsafe-inline&#39;; img-src &#39;self&#39; data: blob: https://raw.githubusercontent.com; connect-src &#39;self&#39; data: blob: https://raw.githubusercontent.com; object-src &#39;none&#39;; base-uri &#39;self&#39;; form-action &#39;none&#39;">
 
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <title>HillBoards</title>
     <meta name="description" content="HillBoards: film previsualisation in the browser: build a set, place a cast, frame shots." />
     <meta name="theme-color" content="#17191d" />
     <link rel="manifest" href="./manifest.webmanifest" />
     <link rel="icon" href="./icon-192.png" />
     <link rel="apple-touch-icon" href="./apple-touch-icon.png" />
-    <script type="module" crossorigin src="./assets/index-DsvxNg27.js"></script>
-    <link rel="stylesheet" crossorigin href="./assets/index-DDz8jnDE.css">
+    <script type="module" crossorigin src="./assets/index-CZh4AQzl.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-B4LV_qg5.css">
   </head>
   <body>
     <header id="toolbar">
@@ -24,6 +24,8 @@
       </nav>
       <div id="actions">
         <div class="group"><button id="undo" title="Undo (⌘/Ctrl Z)">Undo</button><button id="redo" title="Redo (⇧⌘Z)">Redo</button></div>
+        <button id="more" aria-label="More" aria-expanded="false">⋯</button>
+        <div id="menu">
         <div class="group">
           <button id="new-room" title="Save this room and start a blank one">New room</button>
           <button id="rooms-menu" title="Reopen a saved room">Rooms</button>
@@ -35,6 +37,7 @@
           <button data-ui="advanced">Advanced</button>
         </div>
         <button id="help" title="Help, backup, privacy and credits">Help</button>
+        </div>
       </div>
     </header>
     <nav id="rail" aria-label="Tools"><div id="tools"></div></nav>
