@@ -2,7 +2,7 @@
 :root {
   --bg: #16181c; --panel: #1f2228; --raised: #2a2e36; --hover: #353a44; --line: #3a404b;
   --text: #e9ebf0; --muted: #a9b0bd; --accent: #2f6fed; --accent-hover: #4480f5; --focus: #8ab4ff; --danger: #ff8a8a;
-  --top: 56px; --rail: 84px; --side: 292px; --strip: 0px; --radius: 8px;
+  --top: 56px; --rail: 84px; --side: 292px; --strip: 0px; --sheet: 0px; --safe: env(safe-area-inset-bottom, 0px); --radius: 8px;
 }
 html, body { margin: 0; height: 100%; font: 13px/1.4 system-ui, sans-serif; background: var(--bg); color: var(--text); overflow: hidden; }
 *, *::before, *::after { box-sizing: border-box; }
@@ -39,7 +39,7 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 #rail button.active { background: var(--accent); }
 #rail svg { width: 22px; height: 22px; }
 
-#view { position: fixed; top: var(--top); left: var(--rail); width: calc(100% - var(--rail) - var(--side)); height: calc(100% - var(--top) - var(--strip)); display: block; touch-action: none; }
+#view { position: fixed; top: var(--top); left: var(--rail); width: calc(100% - var(--rail) - var(--side)); height: calc(100% - var(--top) - var(--strip) - var(--sheet)); display: block; touch-action: none; }
 body[data-mode=camera] { --rail: 0px; --side: 320px; --strip: 132px; }
 body[data-mode=camera] #rail { display: none; }
 body[data-mode=camera] #scan-panel { display: none !important; }
@@ -203,3 +203,64 @@ body[data-ui=simple] .adv { display: none !important; }
 #help-box pre { white-space: pre-wrap; font-size: 11px; opacity: .8; }
 #no-webgl { max-width: 440px; margin: 20vh auto; padding: 0 16px; line-height: 1.6; }
 #help-box a.download { display: inline-block; background: var(--accent); color: #fff; padding: 8px 16px; border-radius: 6px; text-decoration: none; }
+
+/* ---------- Touch ---------- */
+#menu { display: contents; }
+#actions #more, #touch-bar { display: none; }
+body.touch { touch-action: manipulation; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+body.touch input, body.touch textarea { -webkit-user-select: text; user-select: text; }
+body.touch button, body.touch select { min-height: 40px; }
+body.touch input, body.touch select, body.touch textarea { font-size: 16px; } /* smaller text makes iOS zoom in on focus */
+body.touch input[type=range] { min-height: 32px; }
+body.touch input[type=checkbox] { width: 22px; height: 22px; }
+body.touch #view-btns button { min-height: 36px; }
+body.touch #touch-bar { position: fixed; right: calc(var(--side) + 8px); bottom: calc(var(--strip) + var(--sheet) + 48px); display: flex; gap: 6px; z-index: 4; }
+body.touch #touch-bar button { min-width: 72px; min-height: 44px; background: #2a2e36f2; box-shadow: 0 4px 14px #0008; }
+#touch-bar button[hidden] { display: none; }
+body.touch:not(.phone) #touch-bar .sheet-toggle { display: none; }
+
+/* Phones: full-width view, tools along the bottom, settings in a slide-up panel. */
+body.phone { --top: 52px; --rail: 0px; --side: 0px; }
+body.phone #brand { display: none; }
+body.phone #toolbar { gap: 4px; padding: 0 6px; }
+body.phone #modes button { min-width: 0; padding: 4px 11px; }
+body.phone #actions { gap: 2px; }
+body.phone #actions button span { display: none; }
+body.phone #actions > .group button, body.phone #actions #more { min-width: 36px; padding: 4px 6px; justify-content: center; }
+body.phone #actions #more { display: flex; font-size: 20px; }
+body.phone #menu { display: none; position: fixed; top: calc(var(--top) + 4px); right: 6px; flex-direction: column; gap: 6px; min-width: 190px; padding: 8px; background: #23262cfa; border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 12px 32px #000a; z-index: 10; }
+body.phone.menu-open #menu { display: flex; }
+body.phone #menu .group { flex-direction: column; }
+body.phone #menu button span { display: inline; }
+body.phone #menu #ui-mode button { flex: 1; justify-content: center; }
+body.phone #side { display: none; }
+body.phone.sheet #side { display: flex; }
+body.phone #view-btns { left: calc(var(--rail) + 6px); top: calc(var(--top) + 6px); }
+body.phone #status { left: calc(var(--rail) + 8px); max-width: calc(100% - var(--rail) - var(--side) - 16px); border-radius: 10px; }
+body.phone[data-mode=camera] #status { display: none; }
+body.phone #touch-bar { bottom: calc(var(--strip) + var(--sheet) + 62px); }
+body.phone #empty-state { width: min(300px, 90%); top: 50%; }
+body.phone #toasts { width: 92%; }
+body.phone #rooms-panel, body.phone #furniture-panel, body.phone #people-panel { left: 6px; right: 6px; width: auto; top: auto; bottom: calc(var(--strip) + 6px); max-height: 62%; }
+body.phone #help-box { width: 96vw; max-height: 90vh; }
+body.phone #shot-strip { overflow-x: auto; bottom: var(--sheet); }
+body.phone #shot-strip > * { flex-shrink: 0; }
+body.phone .shot-list { flex: 0 0 auto; max-width: 70vw; }
+body.phone[data-mode=camera] { --side: 0px; }
+
+/* portrait */
+body.phone:not(.landscape) { --strip: calc(66px + var(--safe)); }
+body.phone:not(.landscape).sheet { --sheet: 44%; }
+body.phone:not(.landscape)[data-mode=camera] { --strip: calc(112px + var(--safe)); }
+body.phone:not(.landscape) #rail { top: auto; bottom: var(--sheet); right: 0; width: auto; height: var(--strip); display: flex; gap: 4px; overflow-x: auto; overflow-y: hidden; padding: 4px 6px var(--safe); border-right: 0; border-top: 1px solid var(--line); }
+body.phone:not(.landscape)[data-mode=camera] #rail { display: none; }
+body.phone:not(.landscape) #tools, body.phone:not(.landscape) #cast-tools { flex-direction: row; }
+body.phone:not(.landscape) #rail button { width: 66px; flex: none; }
+body.phone:not(.landscape) #side { top: auto; left: 0; width: auto; height: var(--sheet); border-left: 0; border-top: 1px solid var(--line); }
+
+/* landscape: tools stay at the left, settings slide in from the right */
+body.phone.landscape { --rail: 72px; }
+body.phone.landscape.sheet { --side: 260px; }
+body.phone.landscape[data-mode=camera] { --rail: 0px; --strip: 100px; }
+body.phone.landscape[data-mode=camera].sheet { --side: 260px; }
+body.phone.landscape #shot-strip { bottom: 0; }

@@ -3,6 +3,8 @@
 Film previsualisation in the browser: build a set, place a cast, frame shots. Everything runs on the
 visitor's own device; there is no server code, account or analytics.
 
+Works with a mouse and keyboard, and has a touch layout for phones and tablets.
+
 ## Develop
 
 ```bash

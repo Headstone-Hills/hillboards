@@ -2,7 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <title>HillBoards</title>
     <meta name="description" content="HillBoards: film previsualisation in the browser: build a set, place a cast, frame shots." />
     <meta name="theme-color" content="#17191d" />
@@ -20,6 +20,8 @@
       </nav>
       <div id="actions">
         <div class="group"><button id="undo" title="Undo (⌘/Ctrl Z)">Undo</button><button id="redo" title="Redo (⇧⌘Z)">Redo</button></div>
+        <button id="more" aria-label="More" aria-expanded="false">⋯</button>
+        <div id="menu">
         <div class="group">
           <button id="new-room" title="Save this room and start a blank one">New room</button>
           <button id="rooms-menu" title="Reopen a saved room">Rooms</button>
@@ -31,6 +33,7 @@
           <button data-ui="advanced">Advanced</button>
         </div>
         <button id="help" title="Help, backup, privacy and credits">Help</button>
+        </div>
       </div>
     </header>
     <nav id="rail" aria-label="Tools"><div id="tools"></div></nav>

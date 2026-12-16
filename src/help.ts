@@ -32,8 +32,17 @@ const PAGES: Record<string, string> = {
       <li><b>Camera</b>: pick your sensor and lens, frame the view, and save shots. Export pictures and a shot list.</li>
     </ol>
     <p><b>Simple</b> hides the specialist controls; <b>Advanced</b> shows everything. Work saves itself in this browser.</p>
-    <p class="muted">Made for a computer with a mouse or trackpad. Tablets work for looking around and moving things; phones are too small.</p>`,
+    <p class="muted">On a phone or tablet: tap to place, drag to move or turn the view, and pinch to zoom.</p>`,
   Controls: `
+    <p><b>Touch</b></p>
+    <table>
+      <tr><td>Tap</td><td>Choose, or place with a tool</td></tr>
+      <tr><td>Drag</td><td>Move an item; on empty space, turn the view</td></tr>
+      <tr><td>Two fingers</td><td>Zoom and pan; on the camera picture, change the lens</td></tr>
+      <tr><td>Done · Rotate · Delete</td><td>Buttons that appear over the view</td></tr>
+      <tr><td>Options</td><td>Opens settings on a phone</td></tr>
+    </table>
+    <p><b>Mouse and keyboard</b></p>
     <table>
       <tr><td>1 · 2 · 3</td><td>Build · Cast · Camera</td></tr>
       <tr><td>Drag empty space</td><td>Turn the view (with Select or in Cast)</td></tr>

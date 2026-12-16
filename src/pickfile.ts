@@ -3,12 +3,13 @@
  * Safari) can otherwise discard it, and the chosen file is silently lost.
  */
 let field: HTMLInputElement | null = null;
+const IOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (/Mac/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
 
 export function pickFile(accept: string, use: (file: File) => void | Promise<void>): void {
   field?.remove(); // a picker that was cancelled can leave its field behind
   const inp = document.createElement('input');
   inp.type = 'file';
-  inp.accept = accept;
+  if (!IOS) inp.accept = accept; // iOS greys out files such as .glb when a list of types is given
   inp.hidden = true;
   inp.addEventListener('change', () => {
     const f = inp.files?.[0];

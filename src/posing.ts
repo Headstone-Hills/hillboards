@@ -25,7 +25,7 @@ export class PoseHandles {
   private planted: { chain: Chain; at: THREE.Vector3; rot: THREE.Quaternion }[] = [];
 
   constructor() {
-    const geo = new THREE.SphereGeometry(0.045, 16, 12);
+    const geo = new THREE.SphereGeometry(globalThis.matchMedia?.('(pointer: coarse)').matches ? 0.075 : 0.045, 16, 12);
     for (const h of HANDLES) {
       const mat = new THREE.MeshBasicMaterial({ color: h.color, depthTest: false, transparent: true, opacity: 0.9 });
       const s = new THREE.Mesh(geo, mat);

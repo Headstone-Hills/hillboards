@@ -11,6 +11,7 @@ import { deleteRoom, getRoom, isEmptyProject, listRooms, roomName, saveRoom, uni
 import { CEILING, FLOOR, OBJECT, WALL0, segmentRoom } from './segment.ts';
 import { footprint, medianColour } from './scanpatch.ts';
 import { pickFile, readDataUrl } from './pickfile.ts';
+import { bindPointer, watchLayout } from './touch.ts';
 import { guessScanScale, rescaleToLength, scanFormatOf } from './scan.ts';
 import { USDLoader } from 'three/examples/jsm/loaders/USDLoader.js';
 import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
@@ -442,7 +443,7 @@ const sizeOfKind = (kind: string): Size3 => (naturalOf(kind) ?? [1, 1, 1]);
 let dragKind = ''; // furniture card being dragged from the library
 let drag: { id: string; kind: string; size: Size3; obj: THREE.Object3D; offset: Vec2; moved: boolean } | null = null;
 
-canvas.addEventListener('pointermove', (e) => {
+function hover(e: PointerEvent) {
   const s = store.getState();
   if (lightDrag) return moveLight(e);
   if (s.mode === 'cast') return castMove(e);
@@ -471,10 +472,11 @@ canvas.addEventListener('pointermove', (e) => {
   if (s.tool === 'prop') propPlacement = placeAt(e, s.propKind, sizeOfKind(s.propKind), ghostRot, raw);
   cursor = s.tool === 'wall' || s.tool === 'light' ? snapped(raw) : s.tool === 'prop' ? (s.snapOn ? [snapToGrid(raw[0], s.project.gridStep / 2), snapToGrid(raw[1], s.project.gridStep / 2)] : raw) : raw;
   updateTool();
-});
+}
 
-canvas.addEventListener('pointerdown', (e) => {
+function press(e: PointerEvent) {
   const s = store.getState();
+  if (document.body.classList.contains('menu-open')) return; // that press only closes the menu
   if (s.mode === 'cast') return castDown(e);
   if (s.mode === 'camera') return cameraDown(e);
   if (s.mode !== 'build' || e.button !== 0) return;
@@ -514,7 +516,7 @@ canvas.addEventListener('pointerdown', (e) => {
       drag = { id: hit.id, kind: pr0.kind, size: pr0.size ?? sizeOfKind(pr0.kind), obj, offset: [raw[0] - obj.position.x, raw[1] - obj.position.z], moved: false };
     }
   }
-});
+}
 
 window.addEventListener('pointerup', () => {
   if (!drag) return;
@@ -1041,6 +1043,7 @@ document.body.append(emptyCard);
 function leftOrbits(e: PointerEvent): boolean {
   if (e.shiftKey || e.altKey) return true; // shift-drag pans, alt-drag orbits, with any tool
   const s = store.getState();
+  if (e.pointerType === 'touch' && placing()) return true;
   if (s.mode === 'build') {
     if (s.tool !== 'select') return false;
     const hit = pickObject(e);
@@ -1427,6 +1430,8 @@ function syncUi() {
   emptyCard.style.display = s.mode === 'build' && isEmptyProject(s.project) && !start ? '' : 'none';
   controls.enabled = s.mode !== 'camera';
   rigMarker.visible = s.mode === 'camera';
+  // The placing preview follows a cursor, so a finger has no use for it; it must never reach the camera's picture.
+  if (castGhost) castGhost.visible = s.mode === 'cast' && !document.body.classList.contains('touch');
   castTools.style.display = s.mode === 'cast' ? 'flex' : 'none';
   if (s.mode !== 'cast' && peoplePanel.style.display !== 'none') showPeople(false);
   castTools.querySelectorAll('button[data-fig]').forEach((b: HTMLButtonElement) => b.classList.toggle('active', b.dataset.fig === castAdd));
@@ -1937,6 +1942,15 @@ function layoutViews(): Record<View, Rect> {
   const side = Math.round(Math.min(380, W * 0.3));
   const small = (avail - pad * 3) / 2;
   const rects = {} as Record<View, Rect>;
+  if (W < 700 && H > W) {
+    const picture = (W - pad * 2) / aspectRatio(store.getState().project.camera.aspect);
+    const big = Math.round(Math.min((avail - pad * 3) * 0.55, mainView === 'camera' ? picture + 48 : Infinity)), w = (W - pad * 3) / 2;
+    rects[mainView] = { x: pad, y: pad, w: W - pad * 2, h: big };
+    (['camera', 'top', 'iso'] as View[]).filter((v) => v !== mainView).forEach((v, i) => {
+      rects[v] = { x: pad + i * (w + pad), y: big + pad * 2, w, h: avail - big - pad * 3 };
+    });
+    return rects;
+  }
   rects[mainView] = { x: pad, y: inset + pad, w: W - side - pad * 3, h: avail - pad * 2 };
   (['camera', 'top', 'iso'] as View[]).filter((v) => v !== mainView).forEach((v, i) => {
     rects[v] = { x: W - side - pad, y: inset + pad + i * (small + pad), w: side, h: small };
@@ -2158,7 +2172,8 @@ function cameraDown(e: PointerEvent) {
   const worldPerPx = (topCam.top - topCam.bottom) / q.h;
   const d = panDirection(rig.pan);
   const aim: Vec2 = [rig.pos[0] + d[0] * RigMarker.CONE * Math.cos((rig.tilt * Math.PI) / 180), rig.pos[1] + d[1] * RigMarker.CONE * Math.cos((rig.tilt * Math.PI) / 180)];
-  const near = (a: Vec2) => Math.hypot(a[0] - p[0], a[1] - p[1]) / worldPerPx < 16;
+  const reach = e.pointerType === 'touch' ? 28 : 16; // a fingertip is less exact than a cursor
+  const near = (a: Vec2) => Math.hypot(a[0] - p[0], a[1] - p[1]) / worldPerPx < reach;
   // Lights first: their aim ring, then their marker.
   for (const l of store.getState().project.lights) {
     if (l.kind !== 'point' && near(l.aim)) { store.getState().select({ type: 'light', id: l.id }); lightDrag = { id: l.id, part: 'aim', before: store.getState().project }; return; }
@@ -2198,6 +2213,98 @@ canvas.addEventListener('wheel', (e) => {
     viewZoom[v] = Math.max(0.3, Math.min(6, viewZoom[v] * (e.deltaY < 0 ? 1.1 : 1 / 1.1)));
   }
 }, { passive: false });
+
+// ---------- Touch ----------
+/** Is a tool waiting to create something where you next press? */
+function placing(): boolean {
+  const s = store.getState();
+  return (s.mode === 'build' && s.tool !== 'select') || (s.mode === 'cast' && !!castAdd);
+}
+/** A second finger arrived: put back whatever the first one was dragging. */
+function abortDrag() {
+  const s = store.getState();
+  navDrag = null;
+  if (camDrag) { const b = camDrag.before; camDrag = null; s.preview(() => b); }
+  if (lightDrag) { const b = lightDrag.before; lightDrag = null; s.preview(() => b); }
+  if (drag) {
+    const p = s.project.props.find((x) => x.id === drag!.id);
+    if (p) { drag.obj.position.set(p.pos[0], p.y ?? drag.obj.position.y, p.pos[1]); drag.obj.rotation.y = p.rot; }
+    drag = null;
+  }
+  if (figDrag) { const d = figDrag.view.data; figDrag.view.position.set(d.pos[0], d.y ?? 0, d.pos[1]); figDrag = null; }
+  if (handles.dragging) { const v = handles.attached!; handles.endDrag(); v.apply(v.data); }
+}
+/** Two fingers in Camera mode: pinch the plan or corner view to zoom and slide it; pinch the picture to change lens. */
+let lensPinch: { before: Project; focal: number } | null = null;
+function pinch(x: number, y: number, ratio: number, dx: number, dy: number) {
+  if (store.getState().mode !== 'camera') return; // Build and Cast: the orbit controls handle two fingers
+  const v = viewAt({ clientX: x, clientY: y });
+  if (v === 'top' || v === 'iso') {
+    viewZoom[v] = Math.max(0.3, Math.min(6, viewZoom[v] * ratio));
+    navDrag = { view: v, x: x - dx, y: y - dy, pan: true };
+    navMove({ clientX: x, clientY: y } as PointerEvent);
+    navDrag = null;
+  } else if (v === 'camera') {
+    lensPinch ??= { before: store.getState().project, focal: store.getState().project.camera.focal };
+    lensPinch.focal = Math.max(10, Math.min(300, lensPinch.focal * ratio));
+    const focal = Math.round(lensPinch.focal);
+    store.getState().preview((pr) => ({ ...pr, camera: { ...pr.camera, focal } }));
+  }
+}
+function pinchEnd() {
+  if (lensPinch) { store.getState().commitFrom(lensPinch.before); lensPinch = null; }
+}
+bindPointer(canvas, {
+  waits: (e) => placing() || (store.getState().mode === 'camera' && viewAt(e) === 'camera'),
+  move: hover,
+  press,
+  abort: abortDrag,
+  pinch,
+  pinchEnd,
+});
+
+// On-screen stand-ins for Esc, R and Delete, and the slide-up options panel on phones.
+const touchBar = el('div'); touchBar.id = 'touch-bar';
+const touchButton = (label: string, run: () => void, cls = '') => {
+  const b = el('button', label, { className: cls });
+  b.addEventListener('click', run);
+  touchBar.append(b);
+  return b;
+};
+const key = (k: string) => window.dispatchEvent(new KeyboardEvent('keydown', { key: k }));
+const doneBtn = touchButton('Done', () => { stopDrawing(); setCastAdd(null); if (store.getState().mode === 'build') store.getState().setTool('select'); });
+const turnBtn = touchButton('Rotate', () => key('r'));
+const binBtn = touchButton('Delete', () => deleteSelected());
+const sheetBtn = touchButton('Options', () => document.body.classList.toggle('sheet'), 'sheet-toggle');
+document.body.append(touchBar);
+function syncTouchBar() {
+  const s = store.getState(), sel = s.selection, editing = s.mode !== 'camera';
+  doneBtn.hidden = !(editing && placing());
+  turnBtn.hidden = !(editing && ((sel && (sel.type === 'prop' || sel.type === 'figure')) || (s.mode === 'build' && s.tool === 'prop')));
+  binBtn.hidden = !(editing && sel);
+  const open = document.body.classList.contains('sheet');
+  if (sheetBtn.textContent !== (open ? 'Close' : 'Options')) sheetBtn.textContent = open ? 'Close' : 'Options';
+}
+
+// The narrow top bar keeps the less frequent buttons in a menu.
+const moreBtn = document.getElementById('more')!;
+moreBtn.addEventListener('click', () => moreBtn.setAttribute('aria-expanded', String(document.body.classList.toggle('menu-open'))));
+document.addEventListener('click', (e) => {
+  if ((e.target as Element).closest('#more, #ui-mode')) return;
+  document.body.classList.remove('menu-open');
+  moreBtn.setAttribute('aria-expanded', 'false');
+});
+
+// Hints are written for a mouse; say them in touch words.
+const inTouchWords = () => {
+  if (!document.body.classList.contains('touch')) return;
+  const t = status.textContent ?? '';
+  const n = t.replace(/ · right-drag pans( · wheel zooms)?/g, ' · two fingers zoom and pan').replace(/Esc or Select when done|Esc to finish|Esc cancels/g, 'press Done to finish')
+    .replace(/ · R turns/g, '').replace(/Hover a wall and click/g, 'Tap a wall').replace(/hover a wall and click/g, 'tap a wall').replace(/\bClick\b/g, 'Tap').replace(/\bclick\b/g, 'tap');
+  if (n !== t) status.textContent = n;
+};
+new MutationObserver(inTouchWords).observe(status, { childList: true, characterData: true, subtree: true });
+watchLayout(inTouchWords);
 
 // Camera control panel
 const camPanel = el('div'); camPanel.id = 'cam-panel';
@@ -2552,6 +2659,7 @@ function resize() {
 }
 renderer.setAnimationLoop(() => {
   resize();
+  syncTouchBar();
   if (store.getState().mode === 'camera') { renderMulti(); layoutDom(); return; }
   layoutDom();
   renderer.setScissorTest(false);
