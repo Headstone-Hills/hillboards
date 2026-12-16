@@ -13,6 +13,7 @@ import { footprint, medianColour } from './scanpatch.ts';
 import { pickFile, readDataUrl } from './pickfile.ts';
 import { turnAbout } from './turn.ts';
 import { alignScan } from './scanalign.ts';
+import { PREFABS, PREFAB_TYPES, buildPrefab, placePieces, type Prefab } from './prefabs.ts';
 import { matches } from './search.ts';
 import { MIN_TILT, aimAngles, aimPoint } from './lightaim.ts';
 import { bindPointer, watchLayout } from './touch.ts';
@@ -1167,7 +1168,9 @@ adv(rh.lab);
 const roomCard = card('Add a room', 'room-card');
 rw.lab.firstChild!.textContent = 'Width (ft) '; rd.lab.firstChild!.textContent = 'Depth (ft) '; rh.lab.firstChild!.textContent = 'Wall height (ft) ';
 roomBtn.classList.add('primary');
-roomCard.append(rw.lab, rd.lab, rh.lab, roomBtn);
+const prefabBtn = el('button', 'Ready-made rooms…', { title: 'Furnished rooms with doors and windows' });
+prefabBtn.addEventListener('click', () => showPrefabs());
+roomCard.append(rw.lab, rd.lab, rh.lab, roomBtn, prefabBtn);
 
 const snapBtn = el('button');
 snapBtn.addEventListener('click', () => store.getState().toggleSnap());
@@ -1226,7 +1229,8 @@ document.querySelectorAll('button.active').forEach(pressed);
 const emptyCard = el('div', '', { id: 'empty-state' });
 const startBtn = (label: string, primary: boolean, run: () => void) => { const b = el('button', label, { className: primary ? 'primary' : '' }); b.onclick = run; return b; };
 emptyCard.append(el('h2', 'Start your set'), el('p', 'Make a room to size, or draw the walls yourself.'),
-  startBtn('Add a 16 × 13 ft room', true, () => roomBtn.click()),
+  startBtn('Choose a ready-made room', true, () => showPrefabs()),
+  startBtn('Add a 16 × 13 ft room', false, () => roomBtn.click()),
   startBtn('Draw walls', false, () => { store.getState().setTool('wall'); emptyCard.style.display = 'none'; toast('Click the floor to start a wall, click again to finish it.'); }),
   startBtn('Open a file', false, () => document.getElementById('load')!.click()));
 document.body.append(emptyCard);
@@ -1348,6 +1352,70 @@ async function saveCurrentRoom(): Promise<string | null> {
   return name;
 }
 const say = (t: string) => toast(t);
+
+// ---------- Ready-made rooms ----------
+/** A small drawing of a prefab seen from above, back wall at the top. */
+function planOf(p: Prefab): SVGSVGElement {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', `-0.6 -0.6 ${p.w + 1.2} ${p.d + 1.2}`);
+  svg.setAttribute('aria-hidden', 'true');
+  const rect = (x: number, z: number, w: number, d: number, cls: string) => {
+    const r = document.createElementNS(ns, 'rect');
+    for (const [k, v] of [['x', x], ['y', z], ['width', w], ['height', d]] as const) r.setAttribute(k, String(v));
+    r.setAttribute('class', cls); svg.append(r);
+  };
+  rect(-0.25, -0.25, p.w + 0.5, p.d + 0.5, 'shell');
+  const pieces = placePieces(p).filter((q) => q.k !== 'ceilingFan' && q.k !== 'lampSquareCeiling').sort((a, b) => Number(b.k.startsWith('rug')) - Number(a.k.startsWith('rug')) || a.y - b.y);
+  for (const q of pieces) {
+    const turned = Math.abs(Math.sin(q.rot)) > 0.5, w = turned ? q.d : q.w, d = turned ? q.w : q.d;
+    rect(q.x - w / 2, q.z - d / 2, w, d, q.k.startsWith('rug') ? 'rug' : 'piece');
+  }
+  for (const g of p.gaps) {
+    const width = g.width ?? (g.kind === 'door' ? 3 : 4), flat = g.on === 'N' || g.on === 'S', edge = g.on === 'N' || g.on === 'W' ? -0.5 : (flat ? p.d : p.w);
+    if (flat) rect(g.at - width / 2, edge, width, 0.5, g.kind); else rect(edge, g.at - width / 2, 0.5, width, g.kind);
+  }
+  return svg;
+}
+let prefabDialog: HTMLDialogElement | null = null;
+function showPrefabs() {
+  if (!prefabDialog) {
+    const dialog = el('dialog', '', { id: 'prefabs' });
+    const head = el('div', '', { className: 'head' });
+    head.append(el('h2', 'Ready-made rooms'), closeButton(() => dialog.close()));
+    dialog.append(head, el('p', 'Furnished, with doors and windows. The room you have open is saved to Rooms first, and everything in the new one can be moved or changed.'));
+    for (const type of PREFAB_TYPES) {
+      dialog.append(el('h3', type));
+      const grid = el('div', '', { className: 'grid' });
+      for (const p of PREFABS.filter((x) => x.type === type)) {
+        const card = el('button', '', { className: 'prefab' });
+        card.dataset.id = p.id;
+        card.append(planOf(p), el('span', p.name), el('small', `${p.w} × ${p.d} ft`));
+        card.onclick = () => { dialog.close(); void openPrefab(p); };
+        grid.append(card);
+      }
+      dialog.append(grid);
+    }
+    document.body.append(dialog);
+    prefabDialog = dialog;
+  }
+  prefabDialog!.showModal();
+  prefabDialog!.scrollTop = 0;
+}
+async function openPrefab(p: Prefab) {
+  try {
+    const name = await saveCurrentRoom();
+    stopDrawing(); setCastAdd(null);
+    const room = buildPrefab(p, () => crypto.randomUUID()), blank = emptyProject();
+    store.getState().load({ ...blank, walls: room.walls, openings: room.openings, props: room.props, wallHeight: room.wallHeight, camera: { ...blank.camera, pos: room.camera, pan: 0 } });
+    setCurrentRoom(null);
+    store.getState().setMode('build'); store.getState().setTool('select');
+    viewPreset('fit');
+    say(name ? `Saved “${name}” to Rooms. Opened ${p.name}.` : `Opened ${p.name}.`);
+  } catch (err) {
+    toast('Could not save the current room, so it was left open: ' + (err instanceof Error ? err.message : err), { error: true });
+  }
+}
 async function newRoom() {
   try {
     const name = await saveCurrentRoom();

@@ -54,6 +54,7 @@ const PAGES: Record<string, string> = {
       <tr><td>Delete</td><td>Remove the selection</td></tr>
       <tr><td>Esc</td><td>Stop drawing or clear the selection</td></tr>
       <tr><td>V · W · D · N · P · L</td><td>Select · Wall · Door · Window · Prop · Light</td></tr>
+      <tr><td>Ready-made rooms</td><td>In Build, opens a furnished room with doors and windows; your current room is saved to Rooms first</td></tr>
       <tr><td>Camera preview</td><td>In Build and Cast, shows the shot in the corner; click the picture to open Camera mode</td></tr>
       <tr><td>Camera mode</td><td>Drag the camera or its yellow aim dot in the top view; [ and ] turn the corner view; double-click resets it</td></tr>
       <tr><td>G</td><td>Snap to grid on or off</td></tr>
