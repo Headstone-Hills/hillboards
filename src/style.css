@@ -280,3 +280,9 @@ body.phone:not(.landscape) #furniture-panel .grid img { width: 80px; height: 60p
 
 #inspector .pos-row input[type=range] { flex: 1; min-width: 0; max-width: none; margin-left: 4px; }
 #inspector .pos-row input[type=number] { width: 72px; flex: none; }
+
+/* Camera thumbnail in Build and Cast: the picture is drawn on the canvas, this is its border and click target. */
+#pip { position: fixed; display: none; z-index: 1; min-height: 0; padding: 0; background: transparent; border: 2px solid #ffffff88; border-radius: 4px; box-shadow: 0 8px 24px #000a; }
+#pip:hover { background: transparent; border-color: var(--accent); }
+#view-btns #pip-toggle.active { background: var(--accent); }
+body.touch #pip-toggle { display: none; }

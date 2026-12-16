@@ -167,6 +167,7 @@ export class LookPipeline {
     u.uPxPerMm.value = w / frame.w;
     u.uMaxR.value = Math.max(6, 0.018 * w);
 
+    r.setScissorTest(prevScissor); // back on first, or drawing to part of the screen clears all of it
     r.setRenderTarget(output);
     r.render(this.quadScene, this.quadCam);
     r.setRenderTarget(prevTarget);

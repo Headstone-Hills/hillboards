@@ -1212,6 +1212,23 @@ for (const [k, label, tip] of [['fit', 'Fit', 'Frame everything'], ['top', 'Top'
 }
 document.getElementById('actions')!.before(viewBar);
 
+// A small live picture of what the camera sees, in the corner of Build and Cast. Desktop only: a phone has no room.
+const PIP_KEY = 'previs.pip';
+let pipOn = false;
+try { pipOn = localStorage.getItem(PIP_KEY) === '1'; } catch { /* private mode */ }
+const pipBtn = el('button', 'Camera preview', { id: 'pip-toggle', title: 'Show what the camera sees in the corner of the view' });
+const pipBox = el('button', '', { id: 'pip', title: 'Open Camera mode', ariaLabel: 'Camera preview. Open Camera mode' });
+const showPipState = () => { pipBtn.classList.toggle('active', pipOn); pipBtn.setAttribute('aria-pressed', String(pipOn)); };
+pipBtn.addEventListener('click', () => {
+  pipOn = !pipOn;
+  try { localStorage.setItem(PIP_KEY, pipOn ? '1' : '0'); } catch { /* ignore */ }
+  showPipState();
+});
+pipBox.addEventListener('click', () => setMode('camera'));
+showPipState();
+viewBar.append(pipBtn);
+document.body.append(pipBox);
+
 
 // ---------- Room library: New room auto-saves the current one ----------
 const ROOM_KEY = 'previs.currentRoom';
@@ -2834,10 +2851,36 @@ function resize() {
     cam.updateProjectionMatrix();
   }
 }
+/** Draw the camera's picture over the bottom-right of the editing view, and fit its border to it. */
+function renderPip() {
+  const show = pipOn && store.getState().mode !== 'camera' && !document.body.classList.contains('touch');
+  pipBox.style.display = show ? 'block' : 'none';
+  if (!show) return;
+  const W = canvas.clientWidth, H = canvas.clientHeight, pad = 10;
+  const ratio = aspectRatio(store.getState().project.camera.aspect);
+  let w = Math.round(Math.max(200, Math.min(360, W * 0.3))), h = Math.round(w / ratio);
+  const tallest = Math.round(H * 0.4);
+  if (h > tallest) { h = tallest; w = Math.round(h * ratio); }
+  const x = W - w - pad, y = H - h - pad;
+  const { left, top } = canvas.getBoundingClientRect();
+  Object.assign(pipBox.style, { left: `${left + x}px`, top: `${top + y}px`, width: `${w}px`, height: `${h}px` });
+  // what you are about to place is not in the shot
+  const aids = [preview, dot, openingGhost, ghost, castGhost].filter((o): o is NonNullable<typeof o> => !!o);
+  const were = aids.map((o) => o.visible);
+  aids.forEach((o) => { o.visible = false; });
+  applyRig(viewCam, store.getState().project.camera);
+  const pr = renderer.getPixelRatio();
+  renderer.setViewport(x, H - y - h, w, h);
+  renderer.setScissor(x, H - y - h, w, h);
+  renderer.setScissorTest(true);
+  renderLookView(viewCam, Math.round(w * pr), Math.round(h * pr), null);
+  renderer.setScissorTest(false);
+  aids.forEach((o, i) => { o.visible = were[i]; });
+}
 renderer.setAnimationLoop(() => {
   resize();
   syncTouchBar();
-  if (store.getState().mode === 'camera') { renderMulti(); layoutDom(); return; }
+  if (store.getState().mode === 'camera') { pipBox.style.display = 'none'; renderMulti(); layoutDom(); return; }
   layoutDom();
   renderer.setScissorTest(false);
   renderer.setViewport(0, 0, canvas.clientWidth, canvas.clientHeight);
@@ -2845,6 +2888,7 @@ renderer.setAnimationLoop(() => {
   frames.forEach((f) => { f.scale.y = 1; });
   if (grid) grid.visible = true;
   controls.update(); applyCutaway(); applyScanView('edit', cam.position); helper?.update(); handles.update(); renderer.render(scene, cam);
+  renderPip();
 });
 
 // ---------- Help, backup and last-resort error messages ----------
