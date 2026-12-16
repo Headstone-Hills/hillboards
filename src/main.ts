@@ -1576,11 +1576,30 @@ function scanColour(src: ScanSrc, ids: number[]): THREE.Color {
   return new THREE.Color().setRGB(r / 255, g / 255, b / 255, THREE.SRGBColorSpace);
 }
 
+/** The scanned room's floor outline (model units) and ceiling height (metres), when walls were found. */
+let scanRoom: { outline: [number, number][]; height: number | null } | null = null;
+/** Replace the scan with ordinary walls of the same shape: no clutter, and doors and windows can be added. */
+function makeBlankRoom() {
+  const s = store.getState(), sc = s.project.scan;
+  if (!sc || !scanRoom) return;
+  scanGroup.updateMatrixWorld(true);
+  const corners = scanRoom.outline.map(([x, z]): Vec2 => {
+    const w = scanGroup.localToWorld(new THREE.Vector3(x, 0, z));
+    return [w.x, w.z];
+  });
+  const height = scanRoom.height ?? s.project.wallHeight;
+  const walls: Wall[] = corners.map((a, i) => ({ id: crypto.randomUUID(), a, b: corners[(i + 1) % corners.length], height, thickness: fromFt(0.5) }))
+    .filter((w) => Math.hypot(w.b[0] - w.a[0], w.b[1] - w.a[1]) > 0.1);
+  s.commit((pr) => ({ ...pr, wallHeight: height, walls: [...pr.walls, ...walls], scan: pr.scan && { ...pr.scan, visible: false } }));
+  toast('Made a blank room and hid the scan.', { action: { label: 'Undo', run: () => store.getState().undo() } });
+}
+
 /** Plain floor, walls and ceiling just behind the scanned ones, so gaps show a surface instead of nothing. */
 function addPatches(src: ScanSrc, seg: ReturnType<typeof segmentRoom>, scale: number, floorIds: number[], wallIds: number[], ceilingIds: number[]) {
   if (!seg.walls.length || seg.floorY === null) return;
   const floorY = seg.floorY, topY = seg.ceilingY ?? floorY + 2.5;
   const fp = footprint(seg.walls);
+  scanRoom = { outline: fp.floor.map(([x, z]) => [x / scale, z / scale]), height: seg.ceilingY === null ? null : seg.ceilingY - floorY };
   const add = (geo: THREE.BufferGeometry, colour: THREE.Color, kind: ScanPart['kind'], extra: Partial<ScanPart> = {}) => {
     geo.scale(1 / scale, 1 / scale, 1 / scale);
     geo.computeVertexNormals();
@@ -1610,6 +1629,7 @@ function addPatches(src: ScanSrc, seg: ReturnType<typeof segmentRoom>, scale: nu
 
 /** Make the meshes from the baked source: segment the dominant mesh into shell parts and objects. */
 function buildScanParts(scale: number, separate: boolean) {
+  scanRoom = null;
   for (const p of scanParts) if (p.mesh.geometry !== p.mesh.userData.srcGeo) p.mesh.geometry.dispose();
   scanGroup.clear(); scanParts = [];
   scanInfo = { walls: 0, floor: false, ceiling: false, ceilingM: null, shellTris: 0, objectTris: 0 }; scanWallRuns = [];
@@ -1828,6 +1848,12 @@ function syncScanPanel() {
     strip.title = 'Hides furniture and clutter in every view and in shots. The scan itself is not changed.';
     strip.onclick = () => patch({ hideObjects: !sc.hideObjects });
     scanPanel.append(strip);
+    if (scanRoom) {
+      const blank = el('button', 'Make a blank room this size');
+      blank.title = 'Builds plain walls with the scan’s outline and ceiling height, and hides the scan. Undo brings it back.';
+      blank.onclick = makeBlankRoom;
+      scanPanel.append(blank);
+    }
   } else scanPanel.append(el('small', 'Removing objects needs walls to be detected in the scan.'));
   const op = el('label', sc.separate === false ? 'Opacity ' : 'Wall opacity ');
   const r = el('input', '', { type: 'range', min: '0.1', max: '1', step: '0.05', value: String(sc.opacity) });

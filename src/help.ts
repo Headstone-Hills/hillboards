@@ -27,7 +27,7 @@ const PAGES: Record<string, string> = {
   'Start here': `
     <p>Plan shots before the shoot, in three steps.</p>
     <ol>
-      <li><b>Build</b> the set: type a width and depth and press <b>Add room</b>, or draw walls. Add doors, windows and furniture, or import a room scan. In the scan panel, <b>Remove objects, keep walls</b> clears out its furniture.</li>
+      <li><b>Build</b> the set: type a width and depth and press <b>Add room</b>, or draw walls. Add doors, windows and furniture, or import a room scan. In the scan panel, <b>Remove objects, keep walls</b> clears out its furniture, or <b>Make a blank room this size</b> gives you clean walls instead.</li>
       <li><b>Cast</b> it: add people, drag them into place and choose poses.</li>
       <li><b>Camera</b>: pick your sensor and lens, frame the view, and save shots. Export pictures and a shot list.</li>
     </ol>
